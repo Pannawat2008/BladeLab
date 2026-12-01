@@ -21,9 +21,10 @@ use wasm_bindgen::prelude::*;
 pub mod mesh;
 
 use mesh::{
-    build_mesh as run_pipeline, export_3mf, export_3mf_with_overrides, export_part_3mf,
-    export_part_stl, export_split_step as run_export_split_step, export_step as run_export_step,
-    export_step_with_overrides, export_stl, export_stl_with_overrides, MeshOutput, Overrides,
+    build_mesh as run_pipeline, build_support_fins_mesh, export_3mf, export_3mf_with_overrides,
+    export_part_3mf, export_part_stl, export_split_step as run_export_split_step,
+    export_step as run_export_step, export_step_with_overrides, export_stl,
+    export_stl_with_overrides, MeshOutput, Overrides, SupportFinMeshOutput,
 };
 
 /// Live-edit overrides deserialised from the web UI (all fields optional).
@@ -74,6 +75,26 @@ struct OverridesDto {
     align_min_wall_mm: Option<f64>,
     /// Optional STEP export mode: `"smooth"` or `"features"` / `"fabricated"`.
     step_mode: Option<String>,
+    /// Vertical support fin mode: `"off"`, `"edges"`, `"faces"`, or `"both"`.
+    support_fin_mode: Option<String>,
+    /// Breakaway gap between support fin inner wall and blade skin in mm.
+    support_fin_gap_mm: Option<f64>,
+    /// Print layer height / 1-layer tine thickness in mm.
+    support_fin_layer_height_mm: Option<f64>,
+    /// Width of each horizontal breakaway tine bead in mm.
+    support_fin_tine_width_mm: Option<f64>,
+    /// Vertical spacing between breakaway tines in mm.
+    support_fin_tine_spacing_mm: Option<f64>,
+    /// Base fin depth as a fraction of segment height.
+    support_fin_depth_ratio: Option<f64>,
+    /// Vertical rib wall thickness in mm (`0` = automatic).
+    support_fin_rib_thickness_mm: Option<f64>,
+    /// Bed adhesion foot thickness in mm.
+    support_fin_foot_height_mm: Option<f64>,
+    /// Optional absolute Z ceiling in mm to stop fins below a winglet bend.
+    support_fin_max_z_mm: Option<f64>,
+    /// Whether to add perpendicular outer T-flanges on LE/TE edge fins.
+    support_fin_outer_t_flange: Option<bool>,
 }
 
 impl From<OverridesDto> for Overrides {
@@ -101,6 +122,16 @@ impl From<OverridesDto> for Overrides {
             align_depth_clearance_mm: dto.align_depth_clearance_mm,
             align_min_wall_mm: dto.align_min_wall_mm,
             step_mode: dto.step_mode,
+            support_fin_mode: dto.support_fin_mode,
+            support_fin_gap_mm: dto.support_fin_gap_mm,
+            support_fin_layer_height_mm: dto.support_fin_layer_height_mm,
+            support_fin_tine_width_mm: dto.support_fin_tine_width_mm,
+            support_fin_tine_spacing_mm: dto.support_fin_tine_spacing_mm,
+            support_fin_depth_ratio: dto.support_fin_depth_ratio,
+            support_fin_rib_thickness_mm: dto.support_fin_rib_thickness_mm,
+            support_fin_foot_height_mm: dto.support_fin_foot_height_mm,
+            support_fin_max_z_mm: dto.support_fin_max_z_mm,
+            support_fin_outer_t_flange: dto.support_fin_outer_t_flange,
         }
     }
 }
@@ -193,6 +224,64 @@ pub fn build_mesh(design_json: &str, overrides_json: &str) -> Result<MeshData, J
     let overrides = parse_overrides_json(overrides_json)?;
     run_pipeline(design_json, &overrides)
         .map(|output| MeshData { output })
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Color-separated triangle meshes and telemetry JSON for vertical support fins.
+#[wasm_bindgen]
+#[derive(Clone)]
+pub struct SupportFinMeshData {
+    output: SupportFinMeshOutput,
+}
+
+#[wasm_bindgen]
+impl SupportFinMeshData {
+    /// Interleaved `x, y, z` vertices of vertical fin ribs, flanges, and feet.
+    #[wasm_bindgen(getter)]
+    pub fn fins_positions(&self) -> Vec<f32> {
+        self.output.fins_positions.clone()
+    }
+
+    /// Triangle indices for the support fins mesh.
+    #[wasm_bindgen(getter)]
+    pub fn fins_indices(&self) -> Vec<u32> {
+        self.output.fins_indices.clone()
+    }
+
+    /// Interleaved `x, y, z` vertices of 1-layer horizontal breakaway tines.
+    #[wasm_bindgen(getter)]
+    pub fn tines_positions(&self) -> Vec<f32> {
+        self.output.tines_positions.clone()
+    }
+
+    /// Triangle indices for the breakaway tines mesh.
+    #[wasm_bindgen(getter)]
+    pub fn tines_indices(&self) -> Vec<u32> {
+        self.output.tines_indices.clone()
+    }
+
+    /// Serialized `SupportFinReport` JSON string.
+    #[wasm_bindgen(getter)]
+    pub fn report_json(&self) -> String {
+        self.output.report_json.clone()
+    }
+}
+
+/// Builds color-separated vertical breakaway support fin and tine meshes for
+/// live 3D preview and winglet STL export.
+///
+/// # Errors
+///
+/// Throws a JS error if the design or overrides JSON is invalid or mesh
+/// generation fails.
+#[wasm_bindgen]
+pub fn build_support_fins(
+    design_json: &str,
+    overrides_json: &str,
+) -> Result<SupportFinMeshData, JsValue> {
+    let overrides = parse_overrides_json(overrides_json)?;
+    build_support_fins_mesh(design_json, &overrides)
+        .map(|output| SupportFinMeshData { output })
         .map_err(|error| JsValue::from_str(&error))
 }
 

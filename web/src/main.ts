@@ -14,6 +14,7 @@ import wasmUrl from "../pkg/blade_wasm_bg.wasm?url";
 import manifoldWasmUrl from "manifold-3d/manifold.wasm?url";
 import init, {
   build_mesh,
+  build_support_fins,
   export_3mf_bytes,
   export_fabricated_3mf_bytes,
   export_fabricated_step,
@@ -73,6 +74,9 @@ import {
   exportGearStlBytes,
   getGearboxPreset,
   type GearExportTarget,
+  type GearEngraveFace,
+  type GearEngraveLabelStyle,
+  type GearEngraveMode,
   type GearboxConfig,
   type GearboxCutoutStyle,
   type GearboxLayoutMode,
@@ -123,6 +127,8 @@ import {
   type WingletConfig,
   applyWingletToBladeGeometry,
   exportBufferGeometryStlBytes,
+  expandIndexedMeshToFlatPositions,
+  type SupportFinMode,
   defaultNoseConeConfig,
   initNoseConeKernel,
   computeNoseConeMetrics,
@@ -497,6 +503,32 @@ const inputMfgMinTe = document.getElementById("mfg-min-te") as HTMLInputElement 
 const btnAutoFitPrinter = document.getElementById("btn-auto-fit-printer") as HTMLButtonElement;
 const printerFitStatus = document.getElementById("printer-fit-status")!;
 
+const inputSupportFinsEnabled = document.getElementById("support-fins-enabled") as HTMLInputElement;
+const inputSupportFinsShow3d = document.getElementById("support-fins-show-3d") as HTMLInputElement;
+const btnFinBoth = document.getElementById("btn-fin-both") as HTMLButtonElement;
+const btnFinEdges = document.getElementById("btn-fin-edges") as HTMLButtonElement;
+const btnFinFaces = document.getElementById("btn-fin-faces") as HTMLButtonElement;
+const selectSupportFinMode = document.getElementById("support-fin-mode") as HTMLSelectElement;
+const inputSupportFinLayerHeight = document.getElementById(
+  "support-fin-layer-height",
+) as HTMLInputElement;
+const inputSupportFinGap = document.getElementById("support-fin-gap") as HTMLInputElement;
+const inputSupportFinTineSpacing = document.getElementById(
+  "support-fin-tine-spacing",
+) as HTMLInputElement;
+const inputSupportFinTineWidth = document.getElementById(
+  "support-fin-tine-width",
+) as HTMLInputElement;
+const inputSupportFinDepthPct = document.getElementById("support-fin-depth-pct") as HTMLInputElement;
+const inputSupportFinRibThickness = document.getElementById(
+  "support-fin-rib-thickness",
+) as HTMLInputElement;
+const inputSupportFinFootHeight = document.getElementById(
+  "support-fin-foot-height",
+) as HTMLInputElement;
+const inputSupportFinTFlange = document.getElementById("support-fin-t-flange") as HTMLInputElement;
+const supportFinsStatus = document.getElementById("support-fins-status")!;
+
 const selectHeatmapMode = document.getElementById("heatmap-mode") as HTMLSelectElement;
 const viewportHeatmapLegend = document.getElementById("viewport-heatmap-legend")!;
 const heatmapLegendTitle = document.getElementById("heatmap-legend-title")!;
@@ -700,6 +732,12 @@ const inputGearHoleDia = document.getElementById("gear-hole-dia") as HTMLInputEl
 const inputGearSpokeWidth = document.getElementById("gear-spoke-width") as HTMLInputElement | null;
 const inputGearRimWall = document.getElementById("gear-rim-wall") as HTMLInputElement | null;
 const inputGearHubRing = document.getElementById("gear-hub-ring") as HTMLInputElement | null;
+const gearEngraveBadge = document.getElementById("gear-engrave-badge");
+const selectGearEngraveMode = document.getElementById("gear-engrave-mode") as HTMLSelectElement | null;
+const selectGearEngraveFace = document.getElementById("gear-engrave-face") as HTMLSelectElement | null;
+const inputGearEngraveDepth = document.getElementById("gear-engrave-depth") as HTMLInputElement | null;
+const inputGearEngraveSize = document.getElementById("gear-engrave-size") as HTMLInputElement | null;
+const selectGearEngraveLabel = document.getElementById("gear-engrave-label") as HTMLSelectElement | null;
 
 const g1DiaBadge = document.getElementById("g1-dia-badge");
 const inputG1Teeth = document.getElementById("g1-teeth") as HTMLInputElement | null;
@@ -846,6 +884,27 @@ function applyMeshChordOffset() {
   });
 }
 
+function getActiveSupportFinMode(): SupportFinMode {
+  if (!inputSupportFinsEnabled.checked) return "off";
+  const raw = selectSupportFinMode.value;
+  if (raw === "edges" || raw === "faces" || raw === "both") return raw;
+  return "both";
+}
+
+function syncSupportFinButtons() {
+  const activeMode = getActiveSupportFinMode();
+  const pairs: Array<[HTMLButtonElement, SupportFinMode]> = [
+    [btnFinBoth, "both"],
+    [btnFinEdges, "edges"],
+    [btnFinFaces, "faces"],
+  ];
+  for (const [btn, mode] of pairs) {
+    const isActive = activeMode === mode;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  }
+}
+
 function buildFabricationOverridesJson(
   overrideActivePart?: number | null,
   stepMode?: "smooth" | "features",
@@ -902,6 +961,43 @@ function buildFabricationOverridesJson(
         Number.parseFloat(inputAlignDepthClearance.value) || 0,
       );
       dto.align_min_wall_mm = Math.max(0.4, Number.parseFloat(inputAlignMinWall.value) || 0.8);
+    }
+  }
+  const finMode = getActiveSupportFinMode();
+  if (finMode !== "off" && !stepMode) {
+    dto.support_fin_mode = finMode;
+    dto.support_fin_gap_mm = Math.max(
+      0.08,
+      Math.min(0.8, Number.parseFloat(inputSupportFinGap.value) || 0.2),
+    );
+    dto.support_fin_layer_height_mm = Math.max(
+      0.08,
+      Math.min(0.6, Number.parseFloat(inputSupportFinLayerHeight.value) || 0.2),
+    );
+    dto.support_fin_tine_width_mm = Math.max(
+      0.35,
+      Math.min(1.5, Number.parseFloat(inputSupportFinTineWidth.value) || 0.6),
+    );
+    dto.support_fin_tine_spacing_mm = Math.max(
+      2.5,
+      Math.min(30, Number.parseFloat(inputSupportFinTineSpacing.value) || 6.0),
+    );
+    dto.support_fin_depth_ratio = Math.max(
+      0.06,
+      Math.min(0.45, (Number.parseFloat(inputSupportFinDepthPct.value) || 15) / 100),
+    );
+    dto.support_fin_rib_thickness_mm = Math.max(
+      0,
+      Math.min(4, Number.parseFloat(inputSupportFinRibThickness.value) || 0),
+    );
+    dto.support_fin_foot_height_mm = Math.max(
+      0.4,
+      Math.min(2, Number.parseFloat(inputSupportFinFootHeight.value) || 0.8),
+    );
+    dto.support_fin_outer_t_flange = inputSupportFinTFlange.checked;
+    const winglet = readCurrentWingletConfig();
+    if (winglet.enabled) {
+      dto.support_fin_max_z_mm = workingDesign.rotor.radius_mm - winglet.blend_radius_mm - 1.0;
     }
   }
   return JSON.stringify(dto);
@@ -1031,7 +1127,17 @@ function updateFabricationStatus(design: Design) {
     splitParts > 1 && selectAlignShape.value !== "none"
       ? (tagMap[selectAlignShape.value] ?? " / Joint")
       : "";
-  fabSummary.textContent = `${holeTag} / ${splitTag}${alignTag}`;
+  const finMode = getActiveSupportFinMode();
+  const finTag =
+    finMode === "both"
+      ? " / 4-Fin"
+      : finMode === "edges"
+        ? " / LE+TE Fins"
+        : finMode === "faces"
+          ? " / Face Fins"
+          : "";
+  fabSummary.textContent = `${holeTag} / ${splitTag}${alignTag}${finTag}`;
+  syncSupportFinButtons();
   updateAlignmentStatus(design);
   updatePrinterFitStatus(design);
 
@@ -1303,6 +1409,33 @@ function readCurrentGearboxConfig(): GearboxConfig {
     g3_boss_height_mm: Math.max(0, Number.parseFloat(inputG3BossH?.value || "0") || 0),
     g3_boss_diameter_mm: activeGearExtraSpec.g3_boss_diameter_mm ?? def.g3_boss_diameter_mm,
     g3_helix_hand: selectG3HelixHand?.value === "1" ? 1 : -1,
+
+    engrave_mode:
+      selectGearEngraveMode?.value === "off"
+        ? "off"
+        : selectGearEngraveMode?.value === "emboss"
+          ? "emboss"
+          : "engrave",
+    engrave_face:
+      selectGearEngraveFace?.value === "bottom"
+        ? "bottom"
+        : selectGearEngraveFace?.value === "both"
+          ? "both"
+          : "top",
+    engrave_depth_mm: Math.max(
+      0.2,
+      Math.min(2.0, Number.parseFloat(inputGearEngraveDepth?.value || "") || (def.engrave_depth_mm ?? 0.6)),
+    ),
+    engrave_font_size_mm: Math.max(
+      2.5,
+      Math.min(12.0, Number.parseFloat(inputGearEngraveSize?.value || "") || (def.engrave_font_size_mm ?? 5.5)),
+    ),
+    engrave_label_style:
+      selectGearEngraveLabel?.value === "number"
+        ? "number"
+        : selectGearEngraveLabel?.value === "teeth_module"
+          ? "teeth_module"
+          : "teeth_t",
   };
 }
 
@@ -1364,6 +1497,17 @@ function applyGearboxConfigToDom(cfg: GearboxConfig) {
   if (inputG3BossH) inputG3BossH.value = String(cfg.g3_boss_height_mm);
   if (selectG3HelixHand) selectG3HelixHand.value = String(cfg.g3_helix_hand ?? def.g3_helix_hand ?? -1);
 
+  const engraveMode: GearEngraveMode = cfg.engrave_mode ?? def.engrave_mode ?? "engrave";
+  const engraveFace: GearEngraveFace = cfg.engrave_face ?? def.engrave_face ?? "top";
+  const engraveDepth = cfg.engrave_depth_mm ?? def.engrave_depth_mm ?? 0.6;
+  const engraveSize = cfg.engrave_font_size_mm ?? def.engrave_font_size_mm ?? 5.5;
+  const engraveLabel: GearEngraveLabelStyle = cfg.engrave_label_style ?? def.engrave_label_style ?? "teeth_t";
+  if (selectGearEngraveMode) selectGearEngraveMode.value = engraveMode;
+  if (selectGearEngraveFace) selectGearEngraveFace.value = engraveFace;
+  if (inputGearEngraveDepth) inputGearEngraveDepth.value = String(engraveDepth);
+  if (inputGearEngraveSize) inputGearEngraveSize.value = String(engraveSize);
+  if (selectGearEngraveLabel) selectGearEngraveLabel.value = engraveLabel;
+
   syncGearPresetButtons({ ...cfg, cutout_style: inferredCutoutStyle, g1_helix_hand: inferredG1Hand });
 }
 
@@ -1391,6 +1535,22 @@ function updateGearboxPanelUi(): GearboxConfig {
       gearCutoutBadge.textContent = `${sw}% Spoke · ${100 - sw}% Window`;
     }
   }
+  const eMode = cfg.engrave_mode ?? "engrave";
+  const eFace = cfg.engrave_face ?? "top";
+  const eDepth = cfg.engrave_depth_mm ?? 0.6;
+  if (gearEngraveBadge) {
+    gearEngraveBadge.textContent =
+      eMode === "off"
+        ? "Off (Smooth)"
+        : `${eMode === "emboss" ? "Emboss" : "Engrave"} · ${eDepth.toFixed(1)} mm · ${
+            eFace === "both" ? "Top & Bot" : eFace === "bottom" ? "Bottom" : "Top"
+          }`;
+  }
+  const engraveDisabled = eMode === "off";
+  if (selectGearEngraveFace) selectGearEngraveFace.disabled = engraveDisabled;
+  if (inputGearEngraveDepth) inputGearEngraveDepth.disabled = engraveDisabled;
+  if (inputGearEngraveSize) inputGearEngraveSize.disabled = engraveDisabled;
+  if (selectGearEngraveLabel) selectGearEngraveLabel.disabled = engraveDisabled;
   if (g1DiaBadge) {
     g1DiaBadge.textContent = `Øp ${m.g1_pitch_dia_mm.toFixed(1)} · Øo ${m.g1_outer_dia_mm.toFixed(1)} mm`;
   }
@@ -2218,6 +2378,75 @@ function rebuild3D(design: Design) {
       });
     }
 
+    const activeFinMode = getActiveSupportFinMode();
+    let sharedFinsGeo: THREE.BufferGeometry | null = null;
+    let sharedFinsMat: THREE.MeshStandardMaterial | null = null;
+    let sharedFinsEdgeGeo: THREE.EdgesGeometry | null = null;
+    let sharedFinsEdgeMat: THREE.LineBasicMaterial | null = null;
+    let sharedTinesGeo: THREE.BufferGeometry | null = null;
+    let sharedTinesMat: THREE.MeshStandardMaterial | null = null;
+    if (activeFinMode !== "off") {
+      const finData = build_support_fins(JSON.stringify(design), overridesJson);
+      try {
+        const finRep = JSON.parse(finData.report_json) as {
+          fin_count: number;
+          tine_count: number;
+          segment_count: number;
+          estimated_mass_g: number;
+          warnings: string[];
+        };
+        const modeLabelMap: Record<SupportFinMode, string> = {
+          off: "Off",
+          both: "Both (4-Fin)",
+          edges: "Edges (LE+TE)",
+          faces: "Faces",
+        };
+        const warnNote = finRep.warnings.length > 0 ? ` · ${finRep.warnings[0]}` : "";
+        supportFinsStatus.textContent = `${modeLabelMap[activeFinMode]} · ${finRep.fin_count} fins · ${finRep.tine_count} tines · +${finRep.estimated_mass_g.toFixed(1)} g PLA (STL & 3MF)${warnNote}`;
+        supportFinsStatus.classList.toggle("ok", finRep.fin_count > 0 && finRep.warnings.length === 0);
+        supportFinsStatus.classList.toggle("warn", finRep.fin_count === 0 || finRep.warnings.length > 0);
+        if (viewMode === "single" && inputSupportFinsShow3d.checked) {
+          const fPos = new Float32Array(finData.fins_positions as Float32Array);
+          const fIdx = new Uint32Array(finData.fins_indices as Uint32Array);
+          if (fPos.length > 0 && fIdx.length > 0) {
+            sharedFinsGeo = buildCleanBladeGeometry(fPos, fIdx, 32);
+            sharedFinsMat = new THREE.MeshStandardMaterial({
+              color: activeUiStyle === "atelier" ? 0xd97706 : 0xf59e0b,
+              roughness: 0.42,
+              metalness: 0.08,
+              wireframe: wireframeMode,
+              side: THREE.DoubleSide,
+            });
+            if (!wireframeMode) {
+              sharedFinsEdgeGeo = new THREE.EdgesGeometry(sharedFinsGeo, 34);
+              sharedFinsEdgeMat = new THREE.LineBasicMaterial({
+                color: 0x78350f,
+                transparent: true,
+                opacity: 0.35,
+              });
+            }
+          }
+          const tPos = new Float32Array(finData.tines_positions as Float32Array);
+          const tIdx = new Uint32Array(finData.tines_indices as Uint32Array);
+          if (tPos.length > 0 && tIdx.length > 0) {
+            sharedTinesGeo = buildCleanBladeGeometry(tPos, tIdx, 32);
+            sharedTinesMat = new THREE.MeshStandardMaterial({
+              color: activeUiStyle === "atelier" ? 0xdc2626 : 0xef4444,
+              roughness: 0.35,
+              metalness: 0.06,
+              wireframe: wireframeMode,
+              side: THREE.DoubleSide,
+            });
+          }
+        }
+      } finally {
+        finData.free();
+      }
+    } else {
+      supportFinsStatus.textContent = "Support fins off — enable for tall upright prints";
+      supportFinsStatus.classList.remove("ok", "warn");
+    }
+
     const count = viewMode === "rotor" ? Math.max(1, design.rotor.blade_count) : 1;
     for (let i = 0; i < count; i++) {
       const branch = new THREE.Group();
@@ -2245,6 +2474,23 @@ function rebuild3D(design: Design) {
         rodMesh.position.copy(sharedRodMid);
         rodMesh.quaternion.copy(sharedRodQuat);
         inner.add(rodMesh);
+      }
+
+      if (sharedFinsGeo && sharedFinsMat) {
+        const finsMesh = new THREE.Mesh(sharedFinsGeo, sharedFinsMat);
+        finsMesh.position.x = pivotShift;
+        inner.add(finsMesh);
+        if (sharedFinsEdgeGeo && sharedFinsEdgeMat) {
+          const finEdges = new THREE.LineSegments(sharedFinsEdgeGeo, sharedFinsEdgeMat);
+          finEdges.position.x = pivotShift;
+          inner.add(finEdges);
+        }
+      }
+
+      if (sharedTinesGeo && sharedTinesMat) {
+        const tinesMesh = new THREE.Mesh(sharedTinesGeo, sharedTinesMat);
+        tinesMesh.position.x = pivotShift;
+        inner.add(tinesMesh);
       }
 
       branch.add(inner);
@@ -3377,6 +3623,34 @@ function readCurrentFabricationSnapshot(): FabricationSnapshot {
       Number.parseFloat(inputAlignDepthClearance.value) || 0,
     ),
     align_min_wall_mm: Math.max(0.4, Number.parseFloat(inputAlignMinWall.value) || 0.8),
+    support_fin_mode: getActiveSupportFinMode(),
+    support_fin_show_3d: inputSupportFinsShow3d.checked,
+    support_fin_gap_mm: Math.max(0.08, Math.min(0.8, Number.parseFloat(inputSupportFinGap.value) || 0.2)),
+    support_fin_layer_height_mm: Math.max(
+      0.08,
+      Math.min(0.6, Number.parseFloat(inputSupportFinLayerHeight.value) || 0.2),
+    ),
+    support_fin_tine_width_mm: Math.max(
+      0.35,
+      Math.min(1.5, Number.parseFloat(inputSupportFinTineWidth.value) || 0.6),
+    ),
+    support_fin_tine_spacing_mm: Math.max(
+      2.5,
+      Math.min(30, Number.parseFloat(inputSupportFinTineSpacing.value) || 6.0),
+    ),
+    support_fin_depth_pct: Math.max(
+      6,
+      Math.min(45, Number.parseFloat(inputSupportFinDepthPct.value) || 15),
+    ),
+    support_fin_rib_thickness_mm: Math.max(
+      0,
+      Math.min(4, Number.parseFloat(inputSupportFinRibThickness.value) || 0),
+    ),
+    support_fin_foot_height_mm: Math.max(
+      0.4,
+      Math.min(2, Number.parseFloat(inputSupportFinFootHeight.value) || 0.8),
+    ),
+    support_fin_outer_t_flange: inputSupportFinTFlange.checked,
   };
 }
 
@@ -3404,6 +3678,19 @@ function applyFabricationSnapshotToDom(fab: FabricationSnapshot) {
   inputAlignClearance.value = String(fab.align_clearance_mm ?? 0.2);
   inputAlignDepthClearance.value = String(fab.align_depth_clearance_mm ?? 0.5);
   inputAlignMinWall.value = String(fab.align_min_wall_mm ?? 0.8);
+  const finMode = fab.support_fin_mode ?? "off";
+  inputSupportFinsEnabled.checked = finMode !== "off";
+  selectSupportFinMode.value = finMode;
+  inputSupportFinsShow3d.checked = fab.support_fin_show_3d !== false;
+  inputSupportFinGap.value = (fab.support_fin_gap_mm ?? 0.2).toFixed(2);
+  inputSupportFinLayerHeight.value = (fab.support_fin_layer_height_mm ?? 0.2).toFixed(2);
+  inputSupportFinTineWidth.value = (fab.support_fin_tine_width_mm ?? 0.6).toFixed(2);
+  inputSupportFinTineSpacing.value = (fab.support_fin_tine_spacing_mm ?? 6.0).toFixed(1);
+  inputSupportFinDepthPct.value = String(Math.round(fab.support_fin_depth_pct ?? 15));
+  inputSupportFinRibThickness.value = String(fab.support_fin_rib_thickness_mm ?? 0);
+  inputSupportFinFootHeight.value = (fab.support_fin_foot_height_mm ?? 0.8).toFixed(1);
+  inputSupportFinTFlange.checked = fab.support_fin_outer_t_flange !== false;
+  syncSupportFinButtons();
 }
 
 function readCurrentWorkbenchUiSnapshot(): WorkbenchUiSnapshot {
@@ -4010,10 +4297,16 @@ btnGearLayoutMesh?.addEventListener("click", () => {
 });
 
 function applyGearboxPresetAndRefresh(key: GearboxPresetKey) {
+  const cur = readCurrentGearboxConfig();
   const preset = getGearboxPreset(key);
   applyGearboxConfigToDom({
     ...preset,
     layout_mode: activeGearLayoutMode,
+    engrave_mode: cur.engrave_mode,
+    engrave_face: cur.engrave_face,
+    engrave_depth_mm: cur.engrave_depth_mm,
+    engrave_font_size_mm: cur.engrave_font_size_mm,
+    engrave_label_style: cur.engrave_label_style,
   });
   if (viewMode !== "gearbox") {
     updateGearboxPanelUi();
@@ -4074,6 +4367,11 @@ selectGearStageMode?.addEventListener("change", () => {
   inputG3DFlat,
   inputG3BossH,
   selectG3HelixHand,
+  selectGearEngraveMode,
+  selectGearEngraveFace,
+  inputGearEngraveDepth,
+  inputGearEngraveSize,
+  selectGearEngraveLabel,
 ].forEach((el) => {
   el?.addEventListener("change", () => {
     rebuild3D(workingDesign);
@@ -4273,7 +4571,8 @@ function buildFreshWingletStlBytes(design: Design, winglet: WingletConfig): Uint
   // Build an unexploded mesh (explode_gap_mm = 0) so winglet STL is always fresh and print-ready
   const rawFab = JSON.parse(buildFabricationOverridesJson()) as Record<string, unknown>;
   delete rawFab.explode_gap_mm;
-  const meshData = build_mesh(JSON.stringify(design), JSON.stringify(rawFab));
+  const fabJsonStr = JSON.stringify(rawFab);
+  const meshData = build_mesh(JSON.stringify(design), fabJsonStr);
   let posCopy: Float32Array;
   let idxCopy: Uint32Array;
   try {
@@ -4286,8 +4585,30 @@ function buildFreshWingletStlBytes(design: Design, winglet: WingletConfig): Uint
   const cleanGeo = buildCleanBladeGeometry(posCopy, idxCopy, 32);
   try {
     const posAttr = cleanGeo.getAttribute("position") as THREE.BufferAttribute;
+    const bladeFlat = posAttr.array as Float32Array;
+    let finalFlat: Float32Array = bladeFlat;
+    if (getActiveSupportFinMode() !== "off") {
+      const finData = build_support_fins(JSON.stringify(design), fabJsonStr);
+      try {
+        const fFlat = expandIndexedMeshToFlatPositions(
+          finData.fins_positions as Float32Array,
+          finData.fins_indices as Uint32Array,
+        );
+        const tFlat = expandIndexedMeshToFlatPositions(
+          finData.tines_positions as Float32Array,
+          finData.tines_indices as Uint32Array,
+        );
+        const combined = new Float32Array(bladeFlat.length + fFlat.length + tFlat.length);
+        combined.set(bladeFlat, 0);
+        combined.set(fFlat, bladeFlat.length);
+        combined.set(tFlat, bladeFlat.length + fFlat.length);
+        finalFlat = combined;
+      } finally {
+        finData.free();
+      }
+    }
     return exportBufferGeometryStlBytes(
-      posAttr.array as Float32Array,
+      finalFlat,
       `BladeLab R${design.rotor.radius_mm} Winglet Blade STL`,
     );
   } finally {
@@ -4303,7 +4624,9 @@ async function handleExport(format: "stl" | "3mf" | "step") {
       ? `-part${Number.parseInt(selectSplitActivePart.value, 10) + 1}`
       : "";
   const holeSuffix = part !== "hub" && inputSparHoleEnabled.checked ? "-cfhole" : "";
-  const baseName = `bladelab-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}-${part}${holeSuffix}${activePartSuffix}`;
+  const finSuffix =
+    part === "blade" && format !== "step" && getActiveSupportFinMode() !== "off" ? "-fins" : "";
+  const baseName = `bladelab-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}-${part}${holeSuffix}${activePartSuffix}${finSuffix}`;
   exportStatus.textContent = `Exporting ${format.toUpperCase()}...`;
 
   try {
@@ -4565,13 +4888,14 @@ btnSparFullSpan.addEventListener("click", () => {
 btnExportSplitAll.addEventListener("click", () => {
   const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
   const holeSuffix = inputSparHoleEnabled.checked ? "-cfhole" : "";
+  const finSuffix = getActiveSupportFinMode() !== "off" ? "-fins" : "";
   exportStatus.textContent = `Exporting ${splitParts} split STL part(s)...`;
   try {
     const outputs: Array<{ bytes: Uint8Array; fname: string }> = [];
     for (let p = 0; p < splitParts; p++) {
       const fabJson = buildFabricationOverridesJson(p);
       const bytes = export_fabricated_stl_bytes(JSON.stringify(workingDesign), fabJson);
-      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}.stl`;
+      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${finSuffix}.stl`;
       outputs.push({ bytes, fname });
     }
     outputs.forEach(({ bytes, fname }, idx) => {
@@ -4617,6 +4941,66 @@ btnExportSplitAllStep?.addEventListener("click", () => handleExportSplitAllStep(
 btnExportSplitStep?.addEventListener("click", () => handleExportSplitAllStep("smooth"));
 btnExportSplitAllFabStep?.addEventListener("click", () => handleExportSplitAllStep("features"));
 btnExportSplitFabStep?.addEventListener("click", () => handleExportSplitAllStep("features"));
+
+// ---- Vertical Support Fins Listeners ----
+function applySupportFinSelectionChange() {
+  syncSupportFinButtons();
+  if (inputSupportFinsEnabled.checked && viewMode !== "single") {
+    setViewportMode("single");
+  } else {
+    rebuild3D(workingDesign);
+  }
+  scheduleAutoSave();
+}
+
+inputSupportFinsEnabled.addEventListener("change", () => {
+  if (inputSupportFinsEnabled.checked) {
+    if (selectSupportFinMode.value === "off") {
+      selectSupportFinMode.value = "both";
+    }
+  } else {
+    selectSupportFinMode.value = "off";
+  }
+  applySupportFinSelectionChange();
+});
+
+selectSupportFinMode.addEventListener("change", () => {
+  inputSupportFinsEnabled.checked = selectSupportFinMode.value !== "off";
+  applySupportFinSelectionChange();
+});
+
+for (const [btn, mode] of [
+  [btnFinBoth, "both"],
+  [btnFinEdges, "edges"],
+  [btnFinFaces, "faces"],
+] as const) {
+  btn.addEventListener("click", () => {
+    inputSupportFinsEnabled.checked = true;
+    selectSupportFinMode.value = mode;
+    applySupportFinSelectionChange();
+  });
+}
+
+for (const el of [
+  inputSupportFinsShow3d,
+  inputSupportFinLayerHeight,
+  inputSupportFinGap,
+  inputSupportFinTineSpacing,
+  inputSupportFinTineWidth,
+  inputSupportFinDepthPct,
+  inputSupportFinRibThickness,
+  inputSupportFinFootHeight,
+  inputSupportFinTFlange,
+]) {
+  el.addEventListener("input", () => {
+    rebuild3D(workingDesign);
+    scheduleAutoSave();
+  });
+  el.addEventListener("change", () => {
+    rebuild3D(workingDesign);
+    scheduleAutoSave();
+  });
+}
 
 btnExportStl.addEventListener("click", () => {
   void handleExport("stl");

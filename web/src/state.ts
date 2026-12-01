@@ -15,6 +15,21 @@ import type {
 } from "./types/blade-model";
 import { defaultNoseConeConfig, type NoseConeConfig } from "./nosecone.ts";
 export * from "./nosecone.ts";
+import {
+  applyGearSurfaceEngraving,
+  formatGearEngraveLabel,
+  type GearEngraveFace,
+  type GearEngraveLabelStyle,
+  type GearEngraveMode,
+  type GearEngraveSpec,
+} from "./gear-engrave.ts";
+export {
+  formatGearEngraveLabel,
+  type GearEngraveFace,
+  type GearEngraveLabelStyle,
+  type GearEngraveMode,
+  type GearEngraveSpec,
+};
 
 
 export const RATIO_EPS = 1e-9;
@@ -1988,6 +2003,8 @@ export const UI_STYLE_STORAGE_KEY = "bladelab:ui-style:v1";
 export const AUTOSAVE_STORAGE_KEY = "bladelab.autosave.v1";
 export const SAVED_SLOTS_STORAGE_KEY = "bladelab.slots.v1";
 
+export type SupportFinMode = "off" | "edges" | "faces" | "both";
+
 export interface FabricationSnapshot {
   spar_hole_enabled: boolean;
   spar_show_rod: boolean;
@@ -2009,6 +2026,16 @@ export interface FabricationSnapshot {
   align_clearance_mm: number;
   align_depth_clearance_mm: number;
   align_min_wall_mm: number;
+  support_fin_mode?: SupportFinMode;
+  support_fin_show_3d?: boolean;
+  support_fin_gap_mm?: number;
+  support_fin_layer_height_mm?: number;
+  support_fin_tine_width_mm?: number;
+  support_fin_tine_spacing_mm?: number;
+  support_fin_depth_pct?: number;
+  support_fin_rib_thickness_mm?: number;
+  support_fin_foot_height_mm?: number;
+  support_fin_outer_t_flange?: boolean;
 }
 
 export type StructuralMaterialKey = "pla" | "petg" | "asa" | "pacf";
@@ -2116,6 +2143,16 @@ export function defaultFabricationSnapshot(): FabricationSnapshot {
     align_clearance_mm: 0.2,
     align_depth_clearance_mm: 0.5,
     align_min_wall_mm: 0.8,
+    support_fin_mode: "off",
+    support_fin_show_3d: true,
+    support_fin_gap_mm: 0.2,
+    support_fin_layer_height_mm: 0.2,
+    support_fin_tine_width_mm: 0.6,
+    support_fin_tine_spacing_mm: 6.0,
+    support_fin_depth_pct: 15,
+    support_fin_rib_thickness_mm: 0,
+    support_fin_foot_height_mm: 0.8,
+    support_fin_outer_t_flange: true,
   };
 }
 
@@ -4693,6 +4730,13 @@ export interface GearboxConfig {
   g3_boss_height_mm: number;
   g3_boss_diameter_mm?: number;
   g3_helix_hand?: 1 | -1; // -1 = Left Hand (LH -β, Gear4 default for 2-stage), 1 = Right Hand (RH +β)
+
+  // Surface Engraving (Teeth-number stamp on gear surfaces)
+  engrave_mode?: GearEngraveMode; // "engrave" (recessed), "emboss" (raised), or "off"
+  engrave_face?: GearEngraveFace; // "top", "bottom", or "both"
+  engrave_depth_mm?: number; // Engraving / emboss relief depth in mm (default 0.6)
+  engrave_font_size_mm?: number; // Target character height in mm (auto-clamped to web width)
+  engrave_label_style?: GearEngraveLabelStyle; // "teeth_t" (60T), "number" (60), or "teeth_module" (60T M1.25)
 }
 
 export interface GearboxMetrics {
@@ -4780,6 +4824,12 @@ const GEAR4_25_SPEC: GearboxConfig = {
   g3_boss_height_mm: 4.0,
   g3_boss_diameter_mm: 4.0,
   g3_helix_hand: -1,
+
+  engrave_mode: "engrave",
+  engrave_face: "top",
+  engrave_depth_mm: 0.6,
+  engrave_font_size_mm: 5.5,
+  engrave_label_style: "teeth_t",
 };
 
 /**
@@ -4838,6 +4888,12 @@ export const GEARBOX_PRESETS: Record<GearboxPresetKey, GearboxConfig> = {
     g3_boss_height_mm: 4.5,
     g3_boss_diameter_mm: 10.5,
     g3_helix_hand: 1,
+
+    engrave_mode: "engrave",
+    engrave_face: "top",
+    engrave_depth_mm: 0.6,
+    engrave_font_size_mm: 5.5,
+    engrave_label_style: "teeth_t",
   },
 };
 
@@ -5776,9 +5832,41 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
   const g1HelixHand: 1 | -1 = cfg.g1_helix_hand === 1 ? 1 : -1;
   const g2HelixHand: 1 | -1 = g1HelixHand === 1 ? -1 : 1;
 
+  const engraveMode: GearEngraveMode = cfg.engrave_mode ?? "engrave";
+  const engraveFace: GearEngraveFace = cfg.engrave_face ?? "top";
+  const engraveDepth = Math.max(0.15, Math.min(2.5, cfg.engrave_depth_mm ?? 0.6));
+  const engraveFontSize = Math.max(2.0, Math.min(16.0, cfg.engrave_font_size_mm ?? 5.5));
+  const engraveLabelStyle: GearEngraveLabelStyle = cfg.engrave_label_style ?? "teeth_t";
+
+  const maybeEngraveSubMesh = (
+    sub: GearSubMesh,
+    spec: Omit<GearEngraveSpec, "mode" | "face" | "depthMm" | "fontSizeMm">,
+  ): GearSubMesh => {
+    if (engraveMode === "off") return sub;
+    const res = applyGearSurfaceEngraving(sub.positions, sub.indices, {
+      ...spec,
+      mode: engraveMode,
+      face: engraveFace,
+      depthMm: engraveDepth,
+      fontSizeMm: engraveFontSize,
+    });
+    if (!res) return sub;
+    sub.positions = res.positions;
+    sub.indices = res.indices;
+    sub.normals = computeVertexNormals(res.positions, res.indices);
+    return sub;
+  };
+
   // ---- Gear 1: Mint-Green Bull Gear + Orange Stepped Hub Boss ----
   const g1BossBaseR = cfg.g1_hub_height_mm > 0.5 ? 0.5 * cfg.g1_hub_diameter_mm : 0.5 * cfg.g1_bore_mm;
   const hubOuterR = Math.max(cfg.g1_bore_mm * 0.75, g1BossBaseR + hubRingMm);
+  const g1MaxBossBaseR =
+    cfg.g1_spokes >= 3 && cutoutStyle === "circular_holes"
+      ? Math.max(
+          0.5 * cfg.g1_hub_diameter_mm,
+          (cfg.g1_hole_bcd_radius_mm ?? 22.0) - 0.5 * (cfg.g1_hole_dia_mm ?? 20.0) - 0.2,
+        )
+      : undefined;
   const g1RimBuilder = buildToothedWheelMesh({
     teeth: cfg.g1_teeth,
     moduleMm: cfg.module_mm,
@@ -5798,7 +5886,8 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
     hubOuterRadiusMm: hubOuterR,
     zOffsetMm: 0,
   });
-  submeshes.push(
+  const rf1 = Math.max(0.35 * r1, r1 - 1.2 * cfg.module_mm);
+  const g1SubMesh = maybeEngraveSubMesh(
     g1RimBuilder.toSubMesh({
       id: "gear1-rim",
       gear_index: 1,
@@ -5812,16 +5901,24 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       mesh_phase_rad: 0,
       spin_ratio: 1.0,
     }),
+    {
+      text: formatGearEngraveLabel(engraveLabelStyle, z1, cfg.module_mm),
+      zBotMm: 0,
+      zTopMm: cfg.g1_face_width_mm,
+      innerRadiusMm: Math.max(hubOuterR, g1MaxBossBaseR ?? hubOuterR) + 0.6,
+      bottomInnerRadiusMm: 0.5 * cfg.g1_bore_mm + 0.8,
+      outerRadiusMm: rf1 - 1.2,
+      spokes: cfg.g1_spokes,
+      cutoutStyle,
+      spokeWidthPct,
+      holeDiameterMm: cfg.g1_hole_dia_mm ?? 20.0,
+      holeBcdRadiusMm: cfg.g1_hole_bcd_radius_mm ?? 22.0,
+      rimInnerRadiusMm: Math.max(hubOuterR + 2.0, rf1 - rimWallMm),
+    },
   );
+  submeshes.push(g1SubMesh);
 
   if (cfg.g1_hub_height_mm > 0.5) {
-    const g1MaxBossBaseR =
-      cfg.g1_spokes >= 3 && cutoutStyle === "circular_holes"
-        ? Math.max(
-            0.5 * cfg.g1_hub_diameter_mm,
-            (cfg.g1_hole_bcd_radius_mm ?? 22.0) - 0.5 * (cfg.g1_hole_dia_mm ?? 20.0) - 0.2,
-          )
-        : undefined;
     const g1BossBuilder = buildSteppedRotorHubBossMesh({
       boreDiaMm: cfg.g1_bore_mm,
       dFlatMm: cfg.g1_d_flat_mm,
@@ -5882,7 +5979,8 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       hubOuterRadiusMm: g2HubOuterR,
       zOffsetMm: 0,
     });
-    submeshes.push(
+    const rf2w = Math.max(0.35 * r2w, r2w - 1.2 * cfg.module_mm);
+    const g2WheelSubMesh = maybeEngraveSubMesh(
       g2WheelBuilder.toSubMesh({
         id: "gear2-wheel",
         gear_index: 2,
@@ -5896,7 +5994,22 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
         mesh_phase_rad: g2Phase,
         spin_ratio: g2SpinRatio,
       }),
+      {
+        text: formatGearEngraveLabel(engraveLabelStyle, z2w, cfg.module_mm, z2p),
+        zBotMm: 0,
+        zTopMm: cfg.g2_wheel_face_mm,
+        innerRadiusMm: g2HubOuterR + 0.6,
+        bottomInnerRadiusMm: 0.5 * cfg.g2_bore_mm + 0.8,
+        outerRadiusMm: rf2w - 1.2,
+        spokes: cfg.g2_spokes ?? 0,
+        cutoutStyle,
+        spokeWidthPct,
+        holeDiameterMm: cfg.g2_hole_dia_mm ?? 20.0,
+        holeBcdRadiusMm: cfg.g2_hole_bcd_radius_mm ?? 21.0,
+        rimInnerRadiusMm: Math.max(g2HubOuterR + 2.0, rf2w - rimWallMm),
+      },
     );
+    submeshes.push(g2WheelSubMesh);
 
     const g2PinionBuilder = buildToothedWheelMesh({
       teeth: cfg.g2_pinion_teeth,
@@ -5983,7 +6096,12 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
     hubOuterRadiusMm: cfg.g3_bore_mm,
     zOffsetMm: 0,
   });
-  submeshes.push(
+  const rf3 = Math.max(0.35 * r3, r3 - 1.2 * cfg.module_mm);
+  const g3BossR =
+    cfg.g3_boss_height_mm > 0.5
+      ? 0.5 * (cfg.g3_boss_diameter_mm ?? 4.0)
+      : 0.5 * cfg.g3_bore_mm;
+  const g3SubMesh = maybeEngraveSubMesh(
     g3PinionBuilder.toSubMesh({
       id: "gear3-pinion",
       gear_index: 3,
@@ -5997,7 +6115,23 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       mesh_phase_rad: g3Phase,
       spin_ratio: g3SpinRatio,
     }),
+    {
+      text: formatGearEngraveLabel(
+        engraveLabelStyle === "teeth_module" ? "teeth_t" : engraveLabelStyle,
+        z3,
+        cfg.module_mm,
+      ),
+      zBotMm: 0,
+      zTopMm: cfg.g3_face_width_mm,
+      innerRadiusMm: g3BossR + 0.35,
+      bottomInnerRadiusMm: 0.5 * cfg.g3_bore_mm + 0.4,
+      outerRadiusMm: rf3 - 0.35,
+      spokes: 0,
+      cutoutStyle,
+      spokeWidthPct,
+    },
   );
+  submeshes.push(g3SubMesh);
 
   if (cfg.g3_boss_height_mm > 0.5) {
     const g3BossBuilder = buildSteppedRotorHubBossMesh({
@@ -6184,5 +6318,34 @@ export function exportBufferGeometryStlBytes(
   }
 
   return new Uint8Array(buf);
+}
+
+/**
+ * Expands an indexed triangle buffer (`positions` + `indices`) into a flat
+ * non-indexed triangle position array `[ax, ay, az, bx, by, bz, cx, cy, cz, ...]`
+ * suitable for merging into `exportBufferGeometryStlBytes`.
+ */
+export function expandIndexedMeshToFlatPositions(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+): Float32Array {
+  const triCount = Math.floor(indices.length / 3);
+  const out = new Float32Array(triCount * 9);
+  for (let t = 0; t < triCount; t++) {
+    const ia = Number(indices[t * 3]) * 3;
+    const ib = Number(indices[t * 3 + 1]) * 3;
+    const ic = Number(indices[t * 3 + 2]) * 3;
+    const o = t * 9;
+    out[o] = Number(positions[ia]) || 0;
+    out[o + 1] = Number(positions[ia + 1]) || 0;
+    out[o + 2] = Number(positions[ia + 2]) || 0;
+    out[o + 3] = Number(positions[ib]) || 0;
+    out[o + 4] = Number(positions[ib + 1]) || 0;
+    out[o + 5] = Number(positions[ib + 2]) || 0;
+    out[o + 6] = Number(positions[ic]) || 0;
+    out[o + 7] = Number(positions[ic + 1]) || 0;
+    out[o + 8] = Number(positions[ic + 2]) || 0;
+  }
+  return out;
 }
 

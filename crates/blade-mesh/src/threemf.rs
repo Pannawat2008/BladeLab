@@ -43,21 +43,70 @@ pub fn write_3mf(mesh: &Mesh) -> Vec<u8> {
     build_store_zip(&entries)
 }
 
-fn build_model_xml(mesh: &Mesh) -> String {
-    let mut xml = String::with_capacity(
-        512 + mesh.vertices.len().saturating_mul(64) + mesh.triangles.len().saturating_mul(48),
+/// Serialises one or more named [`Mesh`] objects into a single `.3mf` archive
+/// in `millimeter` units.
+///
+/// When multiple non-empty meshes are provided (for example `blade`,
+/// `support_fins`, and `support_tines`), each mesh is emitted as its own
+/// `<object>` inside `<resources>` and grouped under a composite
+/// `blade_assembly` `<components>` item in `<build>` so slicers (Bambu Studio,
+/// OrcaSlicer, PrusaSlicer) preserve exact coordinates while allowing per-part
+/// filament or support-interface assignment.
+#[must_use]
+pub fn write_3mf_objects(objects: &[(&str, &Mesh)]) -> Vec<u8> {
+    let non_empty: Vec<(&str, &Mesh)> = objects
+        .iter()
+        .copied()
+        .filter(|(_, m)| !m.triangles.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return write_3mf(&Mesh::default());
+    }
+    if non_empty.len() == 1 {
+        let model_xml = build_model_xml_named(non_empty[0].0, non_empty[0].1);
+        let entries = [
+            ("[Content_Types].xml", CONTENT_TYPES_XML),
+            ("_rels/.rels", RELS_XML),
+            ("3D/3dmodel.model", model_xml.as_bytes()),
+        ];
+        return build_store_zip(&entries);
+    }
+
+    let model_xml = build_multi_model_xml(&non_empty);
+    let entries = [
+        ("[Content_Types].xml", CONTENT_TYPES_XML),
+        ("_rels/.rels", RELS_XML),
+        ("3D/3dmodel.model", model_xml.as_bytes()),
+    ];
+    build_store_zip(&entries)
+}
+
+fn escape_xml_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn append_mesh_object_xml(xml: &mut String, id: usize, name: &str, mesh: &Mesh) {
+    let safe_name = escape_xml_attr(name);
+    let _ = writeln!(
+        xml,
+        "    <object id=\"{id}\" name=\"{safe_name}\" type=\"model\">"
     );
     xml.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
-  <metadata name="Application">BladeLab</metadata>
-  <resources>
-    <object id="1" name="blade" type="model">
-      <mesh>
+        r#"      <mesh>
         <vertices>
 "#,
     );
-
     for vertex in &mesh.vertices {
         let x = sanitize_coord(vertex.x);
         let y = sanitize_coord(vertex.y);
@@ -67,13 +116,11 @@ fn build_model_xml(mesh: &Mesh) -> String {
             "          <vertex x=\"{x:.6}\" y=\"{y:.6}\" z=\"{z:.6}\"/>"
         );
     }
-
     xml.push_str(
         r#"        </vertices>
         <triangles>
 "#,
     );
-
     let vertex_count = mesh.vertices.len();
     for triangle in &mesh.triangles {
         let (a, b, c) = (
@@ -89,19 +136,68 @@ fn build_model_xml(mesh: &Mesh) -> String {
             );
         }
     }
-
     xml.push_str(
         r#"        </triangles>
       </mesh>
     </object>
-  </resources>
+"#,
+    );
+}
+
+fn build_model_xml(mesh: &Mesh) -> String {
+    build_model_xml_named("blade", mesh)
+}
+
+fn build_model_xml_named(name: &str, mesh: &Mesh) -> String {
+    let mut xml = String::with_capacity(
+        512 + mesh.vertices.len().saturating_mul(64) + mesh.triangles.len().saturating_mul(48),
+    );
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="Application">BladeLab</metadata>
+  <resources>
+"#,
+    );
+    append_mesh_object_xml(&mut xml, 1, name, mesh);
+    xml.push_str(
+        r#"  </resources>
   <build>
     <item objectid="1"/>
   </build>
 </model>
 "#,
     );
+    xml
+}
 
+fn build_multi_model_xml(objects: &[(&str, &Mesh)]) -> String {
+    let total_verts: usize = objects.iter().map(|(_, m)| m.vertices.len()).sum();
+    let total_tris: usize = objects.iter().map(|(_, m)| m.triangles.len()).sum();
+    let mut xml =
+        String::with_capacity(768 + total_verts.saturating_mul(64) + total_tris.saturating_mul(48));
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="Application">BladeLab</metadata>
+  <resources>
+"#,
+    );
+    for (idx, &(name, mesh)) in objects.iter().enumerate() {
+        append_mesh_object_xml(&mut xml, idx + 1, name, mesh);
+    }
+    let assembly_id = objects.len() + 1;
+    let _ = writeln!(
+        xml,
+        "    <object id=\"{assembly_id}\" name=\"blade_assembly\" type=\"model\">\n      <components>"
+    );
+    for idx in 0..objects.len() {
+        let obj_id = idx + 1;
+        let _ = writeln!(xml, "        <component objectid=\"{obj_id}\"/>");
+    }
+    xml.push_str("      </components>\n    </object>\n  </resources>\n  <build>\n");
+    let _ = writeln!(xml, "    <item objectid=\"{assembly_id}\"/>");
+    xml.push_str("  </build>\n</model>\n");
     xml
 }
 
@@ -263,5 +359,58 @@ mod tests {
         assert!(text.contains("<model unit=\"millimeter\""));
         assert!(text.contains("<vertex x=\"10.000000\" y=\"0.000000\" z=\"0.000000\"/>"));
         assert!(text.contains("<triangle v1=\"0\" v2=\"2\" v3=\"1\"/>"));
+    }
+
+    #[test]
+    fn writes_multi_object_3mf_with_components_assembly() {
+        let tet = Mesh {
+            vertices: vec![
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 10.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 10.0,
+                    z: 0.0,
+                },
+                Point3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 10.0,
+                },
+            ],
+            triangles: vec![
+                Triangle::new(0, 2, 1),
+                Triangle::new(0, 1, 3),
+                Triangle::new(1, 2, 3),
+                Triangle::new(2, 0, 3),
+            ],
+        };
+        let empty = Mesh::default();
+        let archive = write_3mf_objects(&[
+            ("blade", &tet),
+            ("support_fins", &tet),
+            ("support_tines", &tet),
+            ("ignored_empty", &empty),
+        ]);
+        assert_eq!(&archive[..4], b"PK\x03\x04");
+        let text = String::from_utf8_lossy(&archive);
+        assert!(text.contains("name=\"blade\""));
+        assert!(text.contains("name=\"support_fins\""));
+        assert!(text.contains("name=\"support_tines\""));
+        assert!(!text.contains("ignored_empty"));
+        assert!(text.contains("name=\"blade_assembly\""));
+        assert!(text.contains("<components>"));
+        assert!(text.contains("<component objectid=\"1\"/>"));
+        assert!(text.contains("<component objectid=\"2\"/>"));
+        assert!(text.contains("<component objectid=\"3\"/>"));
+        assert!(text.contains("<item objectid=\"4\"/>"));
     }
 }

@@ -74,6 +74,7 @@ import {
   exportNoseConeStlBytes,
   applyWingletToBladeGeometry,
   exportBufferGeometryStlBytes,
+  expandIndexedMeshToFlatPositions,
   snapSpanRatioToGrid,
   renderSectionStackSvgMarkup,
   UI_STYLE_STORAGE_KEY,
@@ -2744,4 +2745,342 @@ test("Task 11: KidWind Asia 2026 KW-GEN3 preset and VES-VL (2–200 ohm, <=10V, 
     bellyCheck.generator_match.generator.current_a <= 0.3,
     `WASM I ${bellyCheck.generator_match.generator.current_a} must stay <= 0.3 A at opt G=${bellyOpt.opt_gear_ratio}, R=${bellyOpt.opt_r_load_ohm}`,
   );
+});
+
+test("Gearbox Surface Teeth-Number Engraving & Embossing via Manifold-3D CSG (T-105)", async () => {
+  await initNoseConeKernel();
+
+  const measureMesh = (positions, indices) => {
+    const directedEdges = new Map();
+    let signedVol6 = 0;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 2; i < positions.length; i += 3) {
+      if (positions[i] < minZ) minZ = positions[i];
+      if (positions[i] > maxZ) maxZ = positions[i];
+    }
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i];
+      const b = indices[i + 1];
+      const c = indices[i + 2];
+      const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
+      const bx = positions[b * 3], by = positions[b * 3 + 1], bz = positions[b * 3 + 2];
+      const cx = positions[c * 3], cy = positions[c * 3 + 1], cz = positions[c * 3 + 2];
+      signedVol6 +=
+        ax * (by * cz - bz * cy) +
+        ay * (bz * cx - bx * cz) +
+        az * (bx * cy - by * cx);
+      for (const [u, v] of [
+        [a, b],
+        [b, c],
+        [c, a],
+      ]) {
+        const key = `${u},${v}`;
+        directedEdges.set(key, (directedEdges.get(key) ?? 0) + 1);
+      }
+    }
+    let inconsistent = 0;
+    let boundary = 0;
+    for (const [key, count] of directedEdges.entries()) {
+      if (count > 1) inconsistent += count - 1;
+      const [u, v] = key.split(",");
+      if (!directedEdges.has(`${v},${u}`)) boundary++;
+    }
+    return {
+      volume: signedVol6 / 6,
+      minZ,
+      maxZ,
+      inconsistent,
+      boundary,
+    };
+  };
+
+  const assertWatertightGearBundle = (bundle, label) => {
+    for (const sub of bundle.submeshes) {
+      const m = measureMesh(sub.positions, sub.indices);
+      assert.equal(m.inconsistent, 0, `${label}/${sub.id}: inconsistent edges ${m.inconsistent}`);
+      assert.equal(m.boundary, 0, `${label}/${sub.id}: boundary edges ${m.boundary}`);
+      assert.ok(m.volume > 0, `${label}/${sub.id}: non-positive volume ${m.volume}`);
+    }
+  };
+
+  const baseCfg = defaultGearboxConfig();
+  const offBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "off" });
+  const engTopBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "engrave", engrave_face: "top" });
+  const engBotBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "engrave", engrave_face: "bottom" });
+  const engBothBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "engrave", engrave_face: "both" });
+  const embTopBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "emboss", engrave_face: "top" });
+  const embBothBundle = buildGearboxMeshes({ ...baseCfg, engrave_mode: "emboss", engrave_face: "both" });
+
+  assertWatertightGearBundle(engTopBundle, "gear4_engrave_top");
+  assertWatertightGearBundle(engBotBundle, "gear4_engrave_bottom");
+  assertWatertightGearBundle(engBothBundle, "gear4_engrave_both");
+  assertWatertightGearBundle(embTopBundle, "gear4_emboss_top");
+  assertWatertightGearBundle(embBothBundle, "gear4_emboss_both");
+
+  // Volume checks: engrave reduces volume on G1, G2 wheel, and G3 pinion; emboss increases volume on top
+  for (const id of ["gear1-rim", "gear2-wheel", "gear3-pinion"]) {
+    const mOff = measureMesh(
+      offBundle.submeshes.find((s) => s.id === id).positions,
+      offBundle.submeshes.find((s) => s.id === id).indices,
+    );
+    const mEngTop = measureMesh(
+      engTopBundle.submeshes.find((s) => s.id === id).positions,
+      engTopBundle.submeshes.find((s) => s.id === id).indices,
+    );
+    const mEngBoth = measureMesh(
+      engBothBundle.submeshes.find((s) => s.id === id).positions,
+      engBothBundle.submeshes.find((s) => s.id === id).indices,
+    );
+    const mEmbTop = measureMesh(
+      embTopBundle.submeshes.find((s) => s.id === id).positions,
+      embTopBundle.submeshes.find((s) => s.id === id).indices,
+    );
+    const mEmbBoth = measureMesh(
+      embBothBundle.submeshes.find((s) => s.id === id).positions,
+      embBothBundle.submeshes.find((s) => s.id === id).indices,
+    );
+
+    assert.ok(
+      mEngTop.volume < mOff.volume - 0.5,
+      `${id}: engrave top volume (${mEngTop.volume.toFixed(2)}) must be < off (${mOff.volume.toFixed(2)})`,
+    );
+    assert.ok(
+      mEngBoth.volume < mEngTop.volume - 0.5,
+      `${id}: engrave both volume (${mEngBoth.volume.toFixed(2)}) must be < top (${mEngTop.volume.toFixed(2)})`,
+    );
+    assert.ok(
+      mEmbTop.volume > mOff.volume + 0.5,
+      `${id}: emboss top volume (${mEmbTop.volume.toFixed(2)}) must be > off (${mOff.volume.toFixed(2)})`,
+    );
+    assert.ok(
+      Math.abs(mEngTop.minZ) < 1e-4 && Math.abs(mEmbBoth.minZ) < 1e-4,
+      `${id}: bottom z must stay flat at 0 for print bed (got ${mEmbBoth.minZ})`,
+    );
+    assert.ok(
+      mEmbTop.maxZ > mOff.maxZ + 0.25,
+      `${id}: emboss top must raise maxZ (${mEmbTop.maxZ.toFixed(2)} > ${mOff.maxZ.toFixed(2)})`,
+    );
+  }
+
+  // Test across spoke cutouts, direct 1-stage, and solid web configurations
+  assertWatertightGearBundle(
+    buildGearboxMeshes({ ...getGearboxPreset("comp_11_2"), engrave_mode: "engrave", engrave_face: "both" }),
+    "comp11_spokes_engrave",
+  );
+  assertWatertightGearBundle(
+    buildGearboxMeshes({ ...getGearboxPreset("comp_11_2"), engrave_mode: "emboss", engrave_face: "top" }),
+    "comp11_spokes_emboss",
+  );
+  assertWatertightGearBundle(
+    buildGearboxMeshes({ ...getGearboxPreset("gear4_5_direct"), engrave_mode: "engrave" }),
+    "gear4_direct_engrave",
+  );
+  assertWatertightGearBundle(
+    buildGearboxMeshes({ ...baseCfg, g1_spokes: 0, g2_spokes: 0, engrave_mode: "engrave", engrave_face: "both" }),
+    "solid_web_engrave",
+  );
+
+  // Label style and teeth count changes produce distinct geometry
+  const numOnlyBundle = buildGearboxMeshes({ ...baseCfg, engrave_label_style: "number" });
+  const modLabelBundle = buildGearboxMeshes({ ...baseCfg, engrave_label_style: "teeth_module" });
+  assert.notEqual(
+    engTopBundle.submeshes.find((s) => s.id === "gear1-rim").indices.length,
+    numOnlyBundle.submeshes.find((s) => s.id === "gear1-rim").indices.length,
+  );
+  assert.notEqual(
+    engTopBundle.submeshes.find((s) => s.id === "gear1-rim").indices.length,
+    modLabelBundle.submeshes.find((s) => s.id === "gear1-rim").indices.length,
+  );
+
+  // Binary STL export with engraving stays flat at z = 0 and valid
+  for (const target of ["all", "gear1", "gear2", "gear3"]) {
+    const stl = exportGearStlBytes(baseCfg, target);
+    const dv = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
+    const triCount = dv.getUint32(80, true);
+    assert.equal(stl.byteLength, 84 + triCount * 50);
+    let minZ = Infinity;
+    for (let i = 0; i < triCount; i++) {
+      for (let v = 0; v < 3; v++) {
+        const vz = dv.getFloat32(84 + i * 50 + 12 + v * 12 + 8, true);
+        assert.ok(Number.isFinite(vz));
+        if (vz < minZ) minZ = vz;
+      }
+    }
+    assert.ok(Math.abs(minZ) < 1e-4, `Engraved STL ${target} minZ must be 0, got ${minZ}`);
+  }
+
+  // Snapshot round-trip & UI markers
+  const snap = createWorkbenchSnapshot(initialDesign, {}, {
+    gearbox: {
+      ...baseCfg,
+      engrave_mode: "emboss",
+      engrave_face: "both",
+      engrave_depth_mm: 0.8,
+      engrave_font_size_mm: 6.0,
+      engrave_label_style: "teeth_module",
+    },
+  });
+  const parsed = parseLoadedProjectJson(JSON.stringify(snap));
+  assert.equal(parsed.workbench.gearbox?.engrave_mode, "emboss");
+  assert.equal(parsed.workbench.gearbox?.engrave_face, "both");
+  assert.equal(parsed.workbench.gearbox?.engrave_depth_mm, 0.8);
+  assert.equal(parsed.workbench.gearbox?.engrave_font_size_mm, 6.0);
+  assert.equal(parsed.workbench.gearbox?.engrave_label_style, "teeth_module");
+
+  const html = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
+  for (const id of [
+    'id="gear-engrave-card"',
+    'id="gear-engrave-mode"',
+    'id="gear-engrave-face"',
+    'id="gear-engrave-depth"',
+    'id="gear-engrave-size"',
+    'id="gear-engrave-label"',
+  ]) {
+    assert.ok(html.includes(id), `Missing Gearbox engraving control ${id}`);
+  }
+});
+
+test("Vertical Breakaway Support Fins WASM engine, STL/3MF exports, and WorkbenchSnapshot persistence", () => {
+  const require = createRequire(import.meta.url);
+  const gluePath = path.resolve(__dirname, "../../target/glue-node/blade_wasm.js");
+  const wasm = require(gluePath);
+  const designStr = JSON.stringify(initialDesign);
+
+  // 1. Off mode returns empty buffers and zero fin counts
+  const offFin = wasm.build_support_fins(designStr, JSON.stringify({ support_fin_mode: "off" }));
+  try {
+    assert.equal(offFin.fins_positions.length, 0);
+    assert.equal(offFin.tines_positions.length, 0);
+    const rep = JSON.parse(offFin.report_json);
+    assert.equal(rep.fin_count, 0);
+    assert.equal(rep.tine_count, 0);
+  } finally {
+    offFin.free();
+  }
+
+  // 2. Both (4-Fin), Edges (2-Fin), and Faces (2-Fin) modes
+  for (const [mode, expectedFins] of [
+    ["both", 4],
+    ["edges", 2],
+    ["faces", 2],
+  ]) {
+    const fin = wasm.build_support_fins(
+      designStr,
+      JSON.stringify({
+        support_fin_mode: mode,
+        support_fin_gap_mm: 0.2,
+        support_fin_layer_height_mm: 0.2,
+        support_fin_tine_spacing_mm: 6.0,
+      }),
+    );
+    try {
+      const rep = JSON.parse(fin.report_json);
+      assert.equal(rep.fin_count, expectedFins, `${mode} fin_count`);
+      assert.equal(rep.segment_count, 1);
+      assert.ok(rep.tine_count >= expectedFins * 10, `${mode} tine_count=${rep.tine_count}`);
+      assert.ok(rep.estimated_mass_g > 0.1);
+      assert.ok(fin.fins_positions.length > 0 && fin.fins_indices.length > 0);
+      assert.ok(fin.tines_positions.length > 0 && fin.tines_indices.length > 0);
+
+      const flatFins = expandIndexedMeshToFlatPositions(fin.fins_positions, fin.fins_indices);
+      assert.equal(flatFins.length, fin.fins_indices.length * 3);
+    } finally {
+      fin.free();
+    }
+  }
+
+  // 3. Split 2-part blade generates fins on each segment seated at its own base z
+  for (const part of [0, 1]) {
+    const splitFin = wasm.build_support_fins(
+      designStr,
+      JSON.stringify({
+        split_parts: 2,
+        split_ratio: 0.5,
+        active_part: part,
+        support_fin_mode: "both",
+      }),
+    );
+    try {
+      const rep = JSON.parse(splitFin.report_json);
+      assert.equal(rep.segment_count, 1);
+      assert.equal(rep.fin_count, 4);
+      let minZ = Infinity;
+      for (let i = 2; i < splitFin.fins_positions.length; i += 3) {
+        if (splitFin.fins_positions[i] < minZ) minZ = splitFin.fins_positions[i];
+      }
+      const expectedBase = part === 0 ? 60 : 330;
+      assert.ok(
+        Math.abs(minZ - expectedBase) < 0.05,
+        `part ${part} fin base Z expected ${expectedBase}, got ${minZ}`,
+      );
+    } finally {
+      splitFin.free();
+    }
+  }
+
+  // 4. STL export merges blade + fins + tines; 3MF emits multi-object assembly; STEP stays clean
+  const baseStl = wasm.export_stl_bytes(designStr);
+  const finOverrides = JSON.stringify({ support_fin_mode: "both" });
+  const finStl = wasm.export_fabricated_stl_bytes(designStr, finOverrides);
+  const baseTris = new DataView(baseStl.buffer, baseStl.byteOffset, baseStl.byteLength).getUint32(80, true);
+  const finTris = new DataView(finStl.buffer, finStl.byteOffset, finStl.byteLength).getUint32(80, true);
+  assert.ok(finTris > baseTris + 500, `Expected fin STL tris (${finTris}) > base (${baseTris})`);
+  assert.equal(finStl.byteLength, 84 + finTris * 50);
+
+  const fin3mf = wasm.export_fabricated_3mf_bytes(designStr, finOverrides);
+  const text3mf = Buffer.from(fin3mf).toString("utf8");
+  assert.ok(text3mf.includes('name="blade"'));
+  assert.ok(text3mf.includes('name="support_fins"'));
+  assert.ok(text3mf.includes('name="support_tines"'));
+  assert.ok(text3mf.includes("<components>"));
+
+  const baseStep = wasm.export_step(designStr, "blade");
+  const finStep = wasm.export_part_step(designStr, finOverrides, "blade");
+  assert.equal(baseStep.split("DATA;")[1], finStep.split("DATA;")[1]);
+
+  // 5. FabricationSnapshot defaults, round-trip, and backward compatibility
+  const defFab = defaultFabricationSnapshot();
+  assert.equal(defFab.support_fin_mode, "off");
+  assert.equal(defFab.support_fin_gap_mm, 0.2);
+  assert.equal(defFab.support_fin_layer_height_mm, 0.2);
+  assert.equal(defFab.support_fin_outer_t_flange, true);
+
+  const snap = createWorkbenchSnapshot(initialDesign, {
+    support_fin_mode: "both",
+    support_fin_gap_mm: 0.24,
+    support_fin_layer_height_mm: 0.16,
+    support_fin_tine_spacing_mm: 8.0,
+    support_fin_depth_pct: 20,
+    support_fin_outer_t_flange: false,
+  });
+  const loaded = parseLoadedProjectJson(JSON.stringify(snap));
+  assert.equal(loaded.fabrication.support_fin_mode, "both");
+  assert.equal(loaded.fabrication.support_fin_gap_mm, 0.24);
+  assert.equal(loaded.fabrication.support_fin_layer_height_mm, 0.16);
+  assert.equal(loaded.fabrication.support_fin_tine_spacing_mm, 8.0);
+  assert.equal(loaded.fabrication.support_fin_depth_pct, 20);
+  assert.equal(loaded.fabrication.support_fin_outer_t_flange, false);
+
+  // 6. DOM controls exist in web/index.html
+  const html = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
+  for (const id of [
+    'id="support-fins-enabled"',
+    'id="support-fins-show-3d"',
+    'id="btn-fin-both"',
+    'id="btn-fin-edges"',
+    'id="btn-fin-faces"',
+    'id="support-fin-mode"',
+    'id="support-fin-layer-height"',
+    'id="support-fin-gap"',
+    'id="support-fin-tine-spacing"',
+    'id="support-fin-tine-width"',
+    'id="support-fin-depth-pct"',
+    'id="support-fin-rib-thickness"',
+    'id="support-fin-foot-height"',
+    'id="support-fin-t-flange"',
+    'id="support-fins-status"',
+  ]) {
+    assert.ok(html.includes(id), `Missing support fin control ${id}`);
+  }
 });

@@ -13,7 +13,17 @@ declare module "*blade_wasm.js" {
     free(): void;
   }
 
+  export interface SupportFinMeshData {
+    readonly fins_positions: Float32Array;
+    readonly fins_indices: Uint32Array;
+    readonly tines_positions: Float32Array;
+    readonly tines_indices: Uint32Array;
+    readonly report_json: string;
+    free(): void;
+  }
+
   export function build_mesh(design_json: string, overrides_json: string): MeshData;
+  export function build_support_fins(design_json: string, overrides_json: string): SupportFinMeshData;
   export function simulate_aero(design_json: string, options_json: string): string;
   export function export_stl_bytes(design_json: string): Uint8Array;
   export function export_fabricated_stl_bytes(design_json: string, overrides_json: string): Uint8Array;

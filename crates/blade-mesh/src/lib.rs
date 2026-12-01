@@ -34,6 +34,7 @@ pub mod error;
 pub mod fabrication;
 pub mod mesh;
 pub mod stl;
+pub mod support_fins;
 pub mod tessellate;
 pub mod threemf;
 
@@ -43,7 +44,10 @@ pub use fabrication::{
     tessellate_fabricated, AlignmentReport, AlignmentShape, AlignmentSpec, FabricationSpec,
     SparHoleSpec,
 };
-pub use mesh::{check_mesh, Mesh, MeshReport, Triangle};
+pub use mesh::{check_mesh, merge_meshes, Mesh, MeshReport, Triangle};
 pub use stl::{stl_len, write_stl};
+pub use support_fins::{
+    build_support_fins, SupportFinMode, SupportFinOutput, SupportFinReport, SupportFinSpec,
+};
 pub use tessellate::{tessellate, MeshOptions};
-pub use threemf::write_3mf;
+pub use threemf::{write_3mf, write_3mf_objects};

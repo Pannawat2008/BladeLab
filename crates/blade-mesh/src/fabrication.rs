@@ -285,7 +285,7 @@ fn chord_axis(section: &[Point3]) -> [f64; 2] {
 }
 
 /// Ray-casting point-in-polygon test for a closed contour in the `x`/`y` plane.
-fn point_in_contour(contour: &[Point3], x: f64, y: f64) -> bool {
+pub(crate) fn point_in_contour(contour: &[Point3], x: f64, y: f64) -> bool {
     let n = contour.len();
     let mut inside = false;
     let mut j = n - 1;
@@ -314,7 +314,7 @@ fn dist_point_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f
 }
 
 /// Smallest distance from a point to the closed contour edges.
-fn distance_to_contour(contour: &[Point3], x: f64, y: f64) -> f64 {
+pub(crate) fn distance_to_contour(contour: &[Point3], x: f64, y: f64) -> f64 {
     let n = contour.len();
     let mut best = f64::INFINITY;
     for i in 0..n {

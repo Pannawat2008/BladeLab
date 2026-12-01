@@ -7,9 +7,10 @@
 use blade_cad::{assembly_mesh, hub_mesh, CadKernel, Solid, TruckKernel};
 use blade_geom::{build_sections, loft, BladeSurface, Point3, Section3D};
 use blade_mesh::{
-    alignment_report, check_mesh, compute_split_spans, spar_tube_axis_points,
-    tessellate_fabricated, write_3mf, write_stl, AlignmentShape, AlignmentSpec, FabricationSpec,
-    Mesh, SparHoleSpec,
+    alignment_report, build_support_fins, check_mesh, compute_split_spans, merge_meshes,
+    spar_tube_axis_points, tessellate_fabricated, write_3mf, write_3mf_objects, write_stl,
+    AlignmentShape, AlignmentSpec, FabricationSpec, Mesh, SparHoleSpec, SupportFinMode,
+    SupportFinSpec,
 };
 use blade_model::{resolve, CurveSource, Design};
 
@@ -87,6 +88,26 @@ pub struct Overrides {
     pub align_min_wall_mm: Option<f64>,
     /// Optional STEP export mode: `"smooth"` or `"features"` / `"fabricated"`.
     pub step_mode: Option<String>,
+    /// Vertical support fin mode: `"off"`, `"edges"`, `"faces"`, or `"both"`.
+    pub support_fin_mode: Option<String>,
+    /// Breakaway gap between support fin inner wall and blade skin in mm.
+    pub support_fin_gap_mm: Option<f64>,
+    /// Print layer height / 1-layer tine thickness in mm.
+    pub support_fin_layer_height_mm: Option<f64>,
+    /// Width of each horizontal breakaway tine bead in mm.
+    pub support_fin_tine_width_mm: Option<f64>,
+    /// Vertical spacing between breakaway tines in mm.
+    pub support_fin_tine_spacing_mm: Option<f64>,
+    /// Base fin depth as a fraction of segment height (e.g. `0.15` = 15%).
+    pub support_fin_depth_ratio: Option<f64>,
+    /// Vertical rib wall thickness in mm (`0` = automatic height-scaled).
+    pub support_fin_rib_thickness_mm: Option<f64>,
+    /// Bed adhesion foot thickness in mm.
+    pub support_fin_foot_height_mm: Option<f64>,
+    /// Optional absolute Z ceiling in mm to stop fins below a winglet bend.
+    pub support_fin_max_z_mm: Option<f64>,
+    /// Whether to add perpendicular outer T-flanges on LE/TE edge fins.
+    pub support_fin_outer_t_flange: Option<bool>,
 }
 
 impl Overrides {
@@ -136,6 +157,131 @@ impl Overrides {
             alignment,
         }
     }
+
+    /// Converts the support-fin fields on [`Overrides`] into a [`SupportFinSpec`].
+    #[must_use]
+    pub fn support_fin_spec(&self) -> SupportFinSpec {
+        let defaults = SupportFinSpec::default();
+        let mode = match self
+            .support_fin_mode
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("edges") | Some("edge") => SupportFinMode::Edges,
+            Some("faces") | Some("face") => SupportFinMode::Faces,
+            Some("both") | Some("all") => SupportFinMode::Both,
+            _ => SupportFinMode::Off,
+        };
+        SupportFinSpec {
+            mode,
+            gap_mm: self.support_fin_gap_mm.unwrap_or(defaults.gap_mm),
+            layer_height_mm: self
+                .support_fin_layer_height_mm
+                .unwrap_or(defaults.layer_height_mm),
+            tine_width_mm: self
+                .support_fin_tine_width_mm
+                .unwrap_or(defaults.tine_width_mm),
+            tine_spacing_mm: self
+                .support_fin_tine_spacing_mm
+                .unwrap_or(defaults.tine_spacing_mm),
+            depth_ratio: self.support_fin_depth_ratio.unwrap_or(defaults.depth_ratio),
+            rib_thickness_mm: self
+                .support_fin_rib_thickness_mm
+                .unwrap_or(defaults.rib_thickness_mm),
+            foot_height_mm: self
+                .support_fin_foot_height_mm
+                .unwrap_or(defaults.foot_height_mm),
+            top_clearance_mm: defaults.top_clearance_mm,
+            grip_start_mm: defaults.grip_start_mm,
+            max_span_z_mm: self.support_fin_max_z_mm,
+            outer_t_flange: self
+                .support_fin_outer_t_flange
+                .unwrap_or(defaults.outer_t_flange),
+        }
+    }
+}
+
+/// Indexed triangle meshes and telemetry JSON for vertical breakaway support fins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SupportFinMeshOutput {
+    /// Interleaved `x, y, z` vertices of the vertical fin ribs, flanges, and feet.
+    pub fins_positions: Vec<f32>,
+    /// Triangle indices into [`SupportFinMeshOutput::fins_positions`].
+    pub fins_indices: Vec<u32>,
+    /// Interleaved `x, y, z` vertices of the 1-layer horizontal breakaway tines.
+    pub tines_positions: Vec<f32>,
+    /// Triangle indices into [`SupportFinMeshOutput::tines_positions`].
+    pub tines_indices: Vec<u32>,
+    /// Serialized [`SupportFinReport`] JSON telemetry.
+    pub report_json: String,
+}
+
+fn resolve_surface(design_json: &str, overrides: &Overrides) -> Result<BladeSurface, String> {
+    let mut design = Design::from_json(design_json).map_err(as_string)?;
+    if let Some(chord) = overrides.tip_chord_mm {
+        design.distributions.chord_mm = with_tip_value(design.distributions.chord_mm, chord);
+    }
+    if let Some(twist) = overrides.tip_twist_deg {
+        design.distributions.twist_deg = with_tip_value(design.distributions.twist_deg, twist);
+    }
+    if let Some(stations) = overrides.station_count {
+        design.rotor.station_count = stations;
+    }
+
+    let blade = resolve(&design).map_err(as_string)?;
+    let sections = build_sections(&blade).map_err(as_string)?;
+    loft(&sections).map_err(as_string)
+}
+
+/// Builds color-separated vertical support fin and breakaway tine triangle
+/// buffers plus telemetry JSON for live 3D preview and winglet STL composition.
+pub fn build_support_fins_mesh(
+    design_json: &str,
+    overrides: &Overrides,
+) -> Result<SupportFinMeshOutput, String> {
+    let surface = resolve_surface(design_json, overrides)?;
+    let fab = overrides.fabrication_spec();
+    let fin_spec = overrides.support_fin_spec();
+    let out = build_support_fins(&surface, &fab, &fin_spec).map_err(as_string)?;
+    if !out.fins_mesh.is_empty() && !check_mesh(&out.fins_mesh).is_valid_solid() {
+        return Err("generated support fins mesh is not a valid watertight solid".into());
+    }
+    if !out.tines_mesh.is_empty() && !check_mesh(&out.tines_mesh).is_valid_solid() {
+        return Err("generated support tines mesh is not a valid watertight solid".into());
+    }
+
+    #[derive(serde::Serialize)]
+    struct ReportDto {
+        fin_count: usize,
+        tine_count: usize,
+        segment_count: usize,
+        fins_volume_mm3: f64,
+        tines_volume_mm3: f64,
+        estimated_mass_g: f64,
+        warnings: Vec<String>,
+    }
+    let report_json = serde_json::to_string(&ReportDto {
+        fin_count: out.report.fin_count,
+        tine_count: out.report.tine_count,
+        segment_count: out.report.segment_count,
+        fins_volume_mm3: (out.report.fins_volume_mm3 * 100.0).round() / 100.0,
+        tines_volume_mm3: (out.report.tines_volume_mm3 * 100.0).round() / 100.0,
+        estimated_mass_g: (out.report.estimated_mass_g * 100.0).round() / 100.0,
+        warnings: out.report.warnings,
+    })
+    .map_err(as_string)?;
+
+    let fins_out = output(&out.fins_mesh);
+    let tines_out = output(&out.tines_mesh);
+    Ok(SupportFinMeshOutput {
+        fins_positions: fins_out.positions,
+        fins_indices: fins_out.indices,
+        tines_positions: tines_out.positions,
+        tines_indices: tines_out.indices,
+        report_json,
+    })
 }
 
 /// Reports how many alignment pins / keys fit on each split face as JSON
@@ -202,20 +348,7 @@ fn build_validated_blade_mesh_and_axis(
     design_json: &str,
     overrides: &Overrides,
 ) -> Result<(Mesh, Option<[f64; 7]>), String> {
-    let mut design = Design::from_json(design_json).map_err(as_string)?;
-    if let Some(chord) = overrides.tip_chord_mm {
-        design.distributions.chord_mm = with_tip_value(design.distributions.chord_mm, chord);
-    }
-    if let Some(twist) = overrides.tip_twist_deg {
-        design.distributions.twist_deg = with_tip_value(design.distributions.twist_deg, twist);
-    }
-    if let Some(stations) = overrides.station_count {
-        design.rotor.station_count = stations;
-    }
-
-    let blade = resolve(&design).map_err(as_string)?;
-    let sections = build_sections(&blade).map_err(as_string)?;
-    let surface = loft(&sections).map_err(as_string)?;
+    let surface = resolve_surface(design_json, overrides)?;
     let fab = overrides.fabrication_spec();
     let tube_axis = spar_tube_axis_points(&surface, &fab).map_err(as_string)?;
     let mesh = tessellate_fabricated(&surface, &fab).map_err(as_string)?;
@@ -224,6 +357,30 @@ fn build_validated_blade_mesh_and_axis(
         return Err("generated blade mesh is not a valid watertight solid".into());
     }
     Ok((mesh, tube_axis))
+}
+
+fn build_blade_and_fins_meshes(
+    design_json: &str,
+    overrides: &Overrides,
+) -> Result<(Mesh, Option<(Mesh, Mesh)>), String> {
+    let surface = resolve_surface(design_json, overrides)?;
+    let fab = overrides.fabrication_spec();
+    let blade = tessellate_fabricated(&surface, &fab).map_err(as_string)?;
+    if !check_mesh(&blade).is_valid_solid() {
+        return Err("generated blade mesh is not a valid watertight solid".into());
+    }
+    let fin_spec = overrides.support_fin_spec();
+    if fin_spec.mode == SupportFinMode::Off {
+        return Ok((blade, None));
+    }
+    let fin_out = build_support_fins(&surface, &fab, &fin_spec).map_err(as_string)?;
+    if !fin_out.fins_mesh.is_empty() && !check_mesh(&fin_out.fins_mesh).is_valid_solid() {
+        return Err("generated support fins mesh is not a valid watertight solid".into());
+    }
+    if !fin_out.tines_mesh.is_empty() && !check_mesh(&fin_out.tines_mesh).is_valid_solid() {
+        return Err("generated support tines mesh is not a valid watertight solid".into());
+    }
+    Ok((blade, Some((fin_out.fins_mesh, fin_out.tines_mesh))))
 }
 
 /// Builds a validated watertight blade [`Mesh`] from `design_json`.
@@ -242,8 +399,14 @@ pub fn export_stl_with_overrides(
     design_json: &str,
     overrides: &Overrides,
 ) -> Result<Vec<u8>, String> {
-    let mesh = build_validated_blade_mesh_with_overrides(design_json, overrides)?;
-    Ok(write_stl(&mesh))
+    let (blade, fins) = build_blade_and_fins_meshes(design_json, overrides)?;
+    match fins {
+        Some((fins_mesh, tines_mesh)) => {
+            let merged = merge_meshes(&[&blade, &fins_mesh, &tines_mesh]).map_err(as_string)?;
+            Ok(write_stl(&merged))
+        }
+        None => Ok(write_stl(&blade)),
+    }
 }
 
 /// Serializes the blade mesh to a 3MF archive (`.3mf` OPC ZIP in mm units).
@@ -257,8 +420,15 @@ pub fn export_3mf_with_overrides(
     design_json: &str,
     overrides: &Overrides,
 ) -> Result<Vec<u8>, String> {
-    let mesh = build_validated_blade_mesh_with_overrides(design_json, overrides)?;
-    Ok(write_3mf(&mesh))
+    let (blade, fins) = build_blade_and_fins_meshes(design_json, overrides)?;
+    match fins {
+        Some((fins_mesh, tines_mesh)) => Ok(write_3mf_objects(&[
+            ("blade", &blade),
+            ("support_fins", &fins_mesh),
+            ("support_tines", &tines_mesh),
+        ])),
+        None => Ok(write_3mf(&blade)),
+    }
 }
 
 /// Builds B-rep solids for split segments (either a single active part or all parts)
@@ -880,5 +1050,39 @@ mod tests {
         assert!(p1_step.contains("B_SPLINE_SURFACE_WITH_KNOTS"));
         assert!(p1_step.contains("RATIONAL_B_SPLINE_SURFACE"));
         assert_eq!(p1_step.matches("PLANE(").count(), 3);
+    }
+
+    #[test]
+    fn support_fins_export_to_stl_3mf_and_stay_out_of_step() {
+        let base_stl = export_stl(FIXTURE).expect("base stl");
+        let ov = Overrides {
+            support_fin_mode: Some("both".to_string()),
+            ..Overrides::default()
+        };
+
+        let fin_mesh = build_support_fins_mesh(FIXTURE, &ov).expect("support fins mesh");
+        assert!(!fin_mesh.fins_positions.is_empty());
+        assert!(!fin_mesh.tines_positions.is_empty());
+        assert!(fin_mesh.report_json.contains("\"fin_count\":4"));
+
+        let fin_stl = export_stl_with_overrides(FIXTURE, &ov).expect("stl with fins");
+        assert!(
+            fin_stl.len() > base_stl.len() + 5000,
+            "STL with 4-fin supports must include all fin and tine triangles"
+        );
+
+        let fin_3mf = export_3mf_with_overrides(FIXTURE, &ov).expect("3mf with fins");
+        let text_3mf = String::from_utf8_lossy(&fin_3mf);
+        assert!(text_3mf.contains("name=\"blade\""));
+        assert!(text_3mf.contains("name=\"support_fins\""));
+        assert!(text_3mf.contains("name=\"support_tines\""));
+        assert!(text_3mf.contains("<components>"));
+
+        let base_step = export_step(FIXTURE, "blade").expect("base step");
+        let fin_step =
+            export_step_with_overrides(FIXTURE, &ov, "blade").expect("step ignores fins");
+        let (_, base_data) = base_step.split_once("DATA;").expect("STEP DATA section");
+        let (_, fin_data) = fin_step.split_once("DATA;").expect("STEP DATA section");
+        assert_eq!(base_data, fin_data);
     }
 }

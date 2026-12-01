@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 use blade_geom::Point3;
 
+use crate::error::MeshError;
+
 /// One triangle of a [`Mesh`], stored as three indices into the vertex buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Triangle {
@@ -58,6 +60,12 @@ impl Mesh {
     #[must_use]
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()
+    }
+
+    /// True when the mesh contains no triangles.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.triangles.is_empty()
     }
 
     /// Resolves triangle `index` into its three points.
@@ -118,6 +126,49 @@ impl Mesh {
             0.0
         }
     }
+}
+
+/// Concatenates multiple closed [`Mesh`] bodies into a single combined mesh
+/// without altering vertex positions or triangle winding.
+///
+/// # Errors
+///
+/// Returns [`MeshError::TooManyVertices`] or [`MeshError::TooManyTriangles`]
+/// if the combined mesh would overflow `u32` indexing.
+pub fn merge_meshes(meshes: &[&Mesh]) -> Result<Mesh, MeshError> {
+    let mut total_verts: usize = 0;
+    let mut total_tris: usize = 0;
+    for m in meshes {
+        total_verts = total_verts
+            .checked_add(m.vertices.len())
+            .ok_or(MeshError::TooManyVertices)?;
+        total_tris = total_tris
+            .checked_add(m.triangles.len())
+            .ok_or(MeshError::TooManyTriangles)?;
+    }
+    if total_verts > u32::MAX as usize {
+        return Err(MeshError::TooManyVertices);
+    }
+    if total_tris > u32::MAX as usize {
+        return Err(MeshError::TooManyTriangles);
+    }
+
+    let mut vertices = Vec::with_capacity(total_verts);
+    let mut triangles = Vec::with_capacity(total_tris);
+    for m in meshes {
+        let base = u32::try_from(vertices.len()).map_err(|_| MeshError::TooManyVertices)?;
+        vertices.extend_from_slice(&m.vertices);
+        for tri in &m.triangles {
+            let a = base.checked_add(tri.a).ok_or(MeshError::TooManyVertices)?;
+            let b = base.checked_add(tri.b).ok_or(MeshError::TooManyVertices)?;
+            let c = base.checked_add(tri.c).ok_or(MeshError::TooManyVertices)?;
+            triangles.push(Triangle::new(a, b, c));
+        }
+    }
+    Ok(Mesh {
+        vertices,
+        triangles,
+    })
 }
 
 /// Result of [`check_mesh`].

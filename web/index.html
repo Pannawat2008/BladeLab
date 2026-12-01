@@ -3717,6 +3717,85 @@
 
           <div class="card-box">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px">
+              <label class="toggle-label" for="support-fins-enabled" style="font-weight: 600; color: var(--text-primary)">
+                <input id="support-fins-enabled" class="switch-toggle" type="checkbox" />
+                <span>Vertical Support Fins</span>
+              </label>
+              <label class="toggle-label" for="support-fins-show-3d" title="Show vertical support fins and 1-layer tines in Single Blade 3D view">
+                <input id="support-fins-show-3d" type="checkbox" checked style="accent-color: var(--accent)" />
+                <span>3D Preview</span>
+              </label>
+            </div>
+
+            <div class="preset-strip" style="margin: 0 0 8px">
+              <button id="btn-fin-both" class="btn-mini" type="button" title="4-fin cage on LE, TE, upper and lower faces">Both (4-Fin)</button>
+              <button id="btn-fin-edges" class="btn-mini" type="button" title="LE + TE edge fins only — keeps airfoil faces 100% scar-free">Edges (LE+TE)</button>
+              <button id="btn-fin-faces" class="btn-mini" type="button" title="Upper + lower airfoil face sway braces">Faces</button>
+            </div>
+
+            <div class="field" style="margin-bottom: 8px">
+              <label for="support-fin-mode">Fin Placement Mode</label>
+              <select id="support-fin-mode">
+                <option value="off">Off (Blade Only)</option>
+                <option value="both">Both (4-Fin Cage: LE + TE + Faces)</option>
+                <option value="edges">Edges Only (LE + TE — Smooth Faces)</option>
+                <option value="faces">Faces Only (Upper + Lower Sway Braces)</option>
+              </select>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label for="support-fin-layer-height" class="scrub-label" data-scrub-for="support-fin-layer-height" title="Must match your slicer layer height so horizontal tines print as a single continuous bead">Layer / Tine (mm)</label>
+                <input id="support-fin-layer-height" type="number" min="0.08" max="0.60" step="0.02" value="0.20" />
+              </div>
+              <div class="field">
+                <label for="support-fin-gap" class="scrub-label" data-scrub-for="support-fin-gap" title="Breakaway horizontal gap between the fin body and the blade surface">Breakaway Gap (mm)</label>
+                <input id="support-fin-gap" type="number" min="0.08" max="0.80" step="0.02" value="0.20" />
+              </div>
+            </div>
+
+            <details class="smart-drawer" style="margin-top: 8px; border: none; background: var(--bg-deep)">
+              <summary style="padding: 6px 8px">
+                <span>Fin Dimensions &amp; Breakaway Tines</span>
+                <svg class="drawer-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+              </summary>
+              <div class="smart-drawer-body">
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="support-fin-tine-spacing" class="scrub-label" data-scrub-for="support-fin-tine-spacing">Tine Pitch (mm)</label>
+                    <input id="support-fin-tine-spacing" type="number" min="2.5" max="30" step="0.5" value="6.0" />
+                  </div>
+                  <div class="field">
+                    <label for="support-fin-tine-width" class="scrub-label" data-scrub-for="support-fin-tine-width">Tine Width (mm)</label>
+                    <input id="support-fin-tine-width" type="number" min="0.35" max="1.5" step="0.05" value="0.60" />
+                  </div>
+                  <div class="field">
+                    <label for="support-fin-depth-pct" class="scrub-label" data-scrub-for="support-fin-depth-pct">Base Depth (%)</label>
+                    <input id="support-fin-depth-pct" type="number" min="6" max="45" step="1" value="15" />
+                  </div>
+                  <div class="field">
+                    <label for="support-fin-rib-thickness" class="scrub-label" data-scrub-for="support-fin-rib-thickness">Rib Wall (0=auto)</label>
+                    <input id="support-fin-rib-thickness" type="number" min="0" max="4" step="0.1" value="0" />
+                  </div>
+                  <div class="field">
+                    <label for="support-fin-foot-height" class="scrub-label" data-scrub-for="support-fin-foot-height">Bed Foot (mm)</label>
+                    <input id="support-fin-foot-height" type="number" min="0.4" max="2" step="0.1" value="0.8" />
+                  </div>
+                  <div class="field" style="justify-content: flex-end">
+                    <label class="toggle-label" for="support-fin-t-flange" style="margin-top: 14px">
+                      <input id="support-fin-t-flange" type="checkbox" checked style="accent-color: var(--accent)" />
+                      <span>Outer T-Flanges</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div id="support-fins-status" class="fit-badge">Support fins off — enable for tall upright prints</div>
+          </div>
+
+          <div class="card-box" style="margin-top: 8px">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px">
               <label class="toggle-label" for="spar-hole-enabled" style="font-weight: 600; color: var(--text-primary)">
                 <input id="spar-hole-enabled" class="switch-toggle" type="checkbox" />
                 <span>Carbon Spar Bore</span>
@@ -4333,6 +4412,49 @@
             <div class="field">
               <label for="gear-hub-ring" class="scrub-label" data-scrub-for="gear-hub-ring">Margin (mm)</label>
               <input id="gear-hub-ring" type="number" min="1.0" max="12" step="0.25" value="1.0" />
+            </div>
+          </div>
+        </div>
+
+        <div id="gear-engrave-card" class="aero-subbox" style="margin-top: 8px; border-left: 3px solid var(--accent-solid)">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px">
+            <span style="font-weight: 600; color: var(--text-primary)">Surface Engraving (Teeth #)</span>
+            <span id="gear-engrave-badge" class="section-meta">Engrave · 0.6 mm · Top</span>
+          </div>
+          <div class="grid-2" style="margin-bottom: 6px">
+            <div class="field">
+              <label for="gear-engrave-mode">Relief Style</label>
+              <select id="gear-engrave-mode">
+                <option value="engrave" selected>Engrave (Recessed)</option>
+                <option value="emboss">Emboss (Raised)</option>
+                <option value="off">Off (Smooth)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="gear-engrave-face">Gear Face</label>
+              <select id="gear-engrave-face">
+                <option value="top" selected>Top Face</option>
+                <option value="bottom">Bottom Face</option>
+                <option value="both">Top &amp; Bottom</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label for="gear-engrave-depth" class="scrub-label" data-scrub-for="gear-engrave-depth">Depth (mm)</label>
+              <input id="gear-engrave-depth" type="number" min="0.2" max="2.0" step="0.1" value="0.6" />
+            </div>
+            <div class="field">
+              <label for="gear-engrave-size" class="scrub-label" data-scrub-for="gear-engrave-size">Size (mm)</label>
+              <input id="gear-engrave-size" type="number" min="2.5" max="12" step="0.5" value="5.5" />
+            </div>
+            <div class="field">
+              <label for="gear-engrave-label">Text Format</label>
+              <select id="gear-engrave-label">
+                <option value="teeth_t" selected>60T</option>
+                <option value="number">60</option>
+                <option value="teeth_module">60T M1.25</option>
+              </select>
             </div>
           </div>
         </div>

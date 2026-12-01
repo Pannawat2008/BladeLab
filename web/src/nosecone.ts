@@ -117,6 +117,10 @@ export function isNoseConeKernelReady(): boolean {
   return manifoldModInstance !== null;
 }
 
+export function getManifoldKernel(): ManifoldToplevel | null {
+  return manifoldModInstance;
+}
+
 function requireManifoldKernel(): ManifoldToplevel {
   if (!manifoldModInstance) {
     throw new Error("Nose Cone Manifold-3D kernel not initialized; call await initNoseConeKernel() first.");
