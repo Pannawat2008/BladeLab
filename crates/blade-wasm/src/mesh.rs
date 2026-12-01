@@ -527,6 +527,28 @@ fn build_split_solids(
             }
             let solid = kernel.mesh_solid(&part_mesh).map_err(as_string)?;
             solids.push(solid);
+
+            if matches!(mode, "features" | "fabricated") {
+                let fin_spec = overrides.support_fin_spec();
+                if fin_spec.mode != SupportFinMode::Off {
+                    let mut fin_out =
+                        build_support_fins(surface, &part_spec, &fin_spec).map_err(as_string)?;
+                    if z_shift > 0.0 {
+                        for v in &mut fin_out.fins_mesh.vertices {
+                            v.z += z_shift;
+                        }
+                        for v in &mut fin_out.tines_mesh.vertices {
+                            v.z += z_shift;
+                        }
+                    }
+                    if !fin_out.fins_mesh.is_empty() {
+                        solids.extend(kernel.mesh_solids(&fin_out.fins_mesh).map_err(as_string)?);
+                    }
+                    if !fin_out.tines_mesh.is_empty() {
+                        solids.extend(kernel.mesh_solids(&fin_out.tines_mesh).map_err(as_string)?);
+                    }
+                }
+            }
         }
     }
     Ok(solids)
@@ -564,7 +586,8 @@ pub fn export_step_with_overrides(
     let wants_unsplit_features = matches!(
         overrides.step_mode.as_deref(),
         Some("features" | "fabricated")
-    ) && fab_spec.spar_hole.is_some();
+    ) && (fab_spec.spar_hole.is_some()
+        || overrides.support_fin_spec().mode != SupportFinMode::Off);
 
     let bodies = match part_norm.as_str() {
         "hub" => vec![kernel.hub_solid(&resolved.hub).map_err(as_string)?],
@@ -1084,5 +1107,82 @@ mod tests {
         let (_, base_data) = base_step.split_once("DATA;").expect("STEP DATA section");
         let (_, fin_data) = fin_step.split_once("DATA;").expect("STEP DATA section");
         assert_eq!(base_data, fin_data);
+    }
+
+    #[test]
+    fn joint_step_and_split_exports_include_blade_joint_and_fins() {
+        let base_joint_only = Overrides {
+            split_parts: Some(2),
+            split_ratio: Some(0.5),
+            active_part: Some(0),
+            align_shape: Some("contour".to_string()),
+            align_height_mm: Some(8.0),
+            align_min_wall_mm: Some(1.2),
+            ..Overrides::default()
+        };
+        let fins_no_joint = Overrides {
+            split_parts: Some(2),
+            split_ratio: Some(0.5),
+            active_part: Some(0),
+            support_fin_mode: Some("both".to_string()),
+            ..Overrides::default()
+        };
+
+        for part in [0_usize, 1_usize] {
+            let mut joint_only = base_joint_only.clone();
+            joint_only.active_part = Some(part);
+            let mut fins_only = fins_no_joint.clone();
+            fins_only.active_part = Some(part);
+            let both = Overrides {
+                support_fin_mode: Some("both".to_string()),
+                ..joint_only.clone()
+            };
+
+            let stl_joint = export_stl_with_overrides(FIXTURE, &joint_only).expect("joint stl");
+            let stl_fins = export_stl_with_overrides(FIXTURE, &fins_only).expect("fins stl");
+            let stl_both = export_stl_with_overrides(FIXTURE, &both).expect("joint+fins stl");
+            assert!(
+                stl_both.len() > stl_joint.len() && stl_both.len() > stl_fins.len(),
+                "part {part} STL must combine blade + joint + support fins"
+            );
+
+            let tmf_fins = export_3mf_with_overrides(FIXTURE, &fins_only).expect("fins 3mf");
+            let tmf_both = export_3mf_with_overrides(FIXTURE, &both).expect("joint+fins 3mf");
+            assert!(
+                tmf_both.len() > tmf_fins.len(),
+                "part {part} 3MF must include joint geometry alongside support fins"
+            );
+            let xml_both = String::from_utf8_lossy(&tmf_both);
+            assert!(xml_both.contains("name=\"blade\""));
+            assert!(xml_both.contains("name=\"support_fins\""));
+            assert!(xml_both.contains("name=\"support_tines\""));
+            assert!(xml_both.contains("<components>"));
+
+            let feat_step = export_step_with_overrides(
+                FIXTURE,
+                &Overrides {
+                    step_mode: Some("features".to_string()),
+                    ..both.clone()
+                },
+                "blade",
+            )
+            .expect("Joint STEP with fins succeeds");
+            assert!(
+                feat_step.matches("MANIFOLD_SOLID_BREP").count() > 10,
+                "part {part} Joint STEP must contain blade+joint solid plus fin & tine solids"
+            );
+
+            let smooth_step = export_step_with_overrides(
+                FIXTURE,
+                &Overrides {
+                    step_mode: Some("smooth".to_string()),
+                    ..both
+                },
+                "blade",
+            )
+            .expect("Smooth STEP ignores fins");
+            assert!(smooth_step.contains("B_SPLINE_SURFACE_WITH_KNOTS"));
+            assert_eq!(smooth_step.matches("MANIFOLD_SOLID_BREP").count(), 1);
+        }
     }
 }

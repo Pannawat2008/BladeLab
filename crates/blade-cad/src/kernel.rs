@@ -228,6 +228,98 @@ impl TruckKernel {
         let shell: Shell = faces.into_iter().collect();
         Solid::try_new(vec![shell]).map_err(topology)
     }
+
+    /// Converts a closed, watertight, manifold triangle [`blade_mesh::Mesh`]
+    /// (which may contain multiple disconnected closed shells) into one [`Solid`]
+    /// per connected component.
+    pub fn mesh_solids(&self, mesh: &blade_mesh::Mesh) -> Result<Vec<Solid>, CadError> {
+        if mesh.triangles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let n_verts = mesh.vertices.len();
+        for tri in &mesh.triangles {
+            let idx = tri.indices();
+            for &vi in &idx {
+                if (vi as usize) >= n_verts {
+                    return Err(CadError::Topology(format!(
+                        "triangle vertex index {vi} out of bounds for {n_verts} vertices"
+                    )));
+                }
+            }
+        }
+
+        let mut parent: Vec<usize> = (0..n_verts).collect();
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        fn union(parent: &mut [usize], a: usize, b: usize) {
+            let ra = find(parent, a);
+            let rb = find(parent, b);
+            if ra != rb {
+                parent[rb] = ra;
+            }
+        }
+
+        for tri in &mesh.triangles {
+            let [a, b, c] = tri.indices();
+            union(&mut parent, a as usize, b as usize);
+            union(&mut parent, b as usize, c as usize);
+        }
+
+        let mut root_to_slot: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        let mut component_tris: Vec<Vec<blade_mesh::Triangle>> = Vec::new();
+        for tri in &mesh.triangles {
+            let root = find(&mut parent, tri.indices()[0] as usize);
+            let slot = if let Some(&existing) = root_to_slot.get(&root) {
+                existing
+            } else {
+                let next = component_tris.len();
+                root_to_slot.insert(root, next);
+                component_tris.push(Vec::new());
+                next
+            };
+            component_tris[slot].push(*tri);
+        }
+
+        let mut solids = Vec::with_capacity(component_tris.len());
+        for tris in component_tris {
+            let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            let mut local_verts = Vec::new();
+            let mut local_tris = Vec::with_capacity(tris.len());
+            for tri in tris {
+                let mut local_idx = [0_u32; 3];
+                for (k, &vi) in tri.indices().iter().enumerate() {
+                    let mapped = if let Some(&existing) = remap.get(&vi) {
+                        existing
+                    } else {
+                        let next = u32::try_from(local_verts.len()).map_err(|_| {
+                            CadError::Topology("component vertex count overflows u32".to_string())
+                        })?;
+                        local_verts.push(mesh.vertices[vi as usize]);
+                        remap.insert(vi, next);
+                        next
+                    };
+                    local_idx[k] = mapped;
+                }
+                local_tris.push(blade_mesh::Triangle::new(
+                    local_idx[0],
+                    local_idx[1],
+                    local_idx[2],
+                ));
+            }
+            let comp_mesh = blade_mesh::Mesh {
+                vertices: local_verts,
+                triangles: local_tris,
+            };
+            solids.push(self.mesh_solid(&comp_mesh)?);
+        }
+        Ok(solids)
+    }
 }
 
 impl CadKernel for TruckKernel {
@@ -528,4 +620,94 @@ fn topology(error: impl std::fmt::Display) -> CadError {
 
 fn geometry(error: impl std::fmt::Display) -> CadError {
     CadError::Geometry(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blade_geom::Point3 as GeomPoint3;
+    use blade_mesh::{Mesh, Triangle};
+
+    fn append_box(mesh: &mut Mesh, x0: f64, y0: f64, z0: f64, size: f64) {
+        let base = mesh.vertices.len() as u32;
+        let x1 = x0 + size;
+        let y1 = y0 + size;
+        let z1 = z0 + size;
+        mesh.vertices.extend_from_slice(&[
+            GeomPoint3 {
+                x: x0,
+                y: y0,
+                z: z0,
+            },
+            GeomPoint3 {
+                x: x1,
+                y: y0,
+                z: z0,
+            },
+            GeomPoint3 {
+                x: x1,
+                y: y1,
+                z: z0,
+            },
+            GeomPoint3 {
+                x: x0,
+                y: y1,
+                z: z0,
+            },
+            GeomPoint3 {
+                x: x0,
+                y: y0,
+                z: z1,
+            },
+            GeomPoint3 {
+                x: x1,
+                y: y0,
+                z: z1,
+            },
+            GeomPoint3 {
+                x: x1,
+                y: y1,
+                z: z1,
+            },
+            GeomPoint3 {
+                x: x0,
+                y: y1,
+                z: z1,
+            },
+        ]);
+        let tris = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        for t in tris {
+            mesh.triangles
+                .push(Triangle::new(base + t[0], base + t[1], base + t[2]));
+        }
+    }
+
+    #[test]
+    fn mesh_solids_splits_disjoint_closed_shells_for_step_export() {
+        let mut combined = Mesh::default();
+        append_box(&mut combined, 0.0, 0.0, 0.0, 4.0);
+        append_box(&mut combined, 10.0, 0.0, 0.0, 3.0);
+
+        let kernel = TruckKernel::new();
+        let solids = kernel
+            .mesh_solids(&combined)
+            .expect("mesh_solids should split disjoint closed boxes");
+        assert_eq!(solids.len(), 2);
+
+        let step = kernel.write_step(&solids).expect("write_step succeeds");
+        assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 2);
+    }
 }

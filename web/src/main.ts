@@ -327,9 +327,18 @@ const exportDropdownMenu = document.getElementById("export-dropdown-menu");
 const selectExportPart = document.getElementById("export-part") as HTMLSelectElement;
 const btnExportStl = document.getElementById("btn-export-stl") as HTMLButtonElement;
 const btnExport3mf = document.getElementById("btn-export-3mf") as HTMLButtonElement;
+const btnExportSplitStlMenu = document.getElementById(
+  "btn-export-split-stl-menu",
+) as HTMLButtonElement | null;
+const btnExportSplit3mfMenu = document.getElementById(
+  "btn-export-split-3mf-menu",
+) as HTMLButtonElement | null;
 const btnExportStep = document.getElementById("btn-export-step") as HTMLButtonElement;
 const btnExportSplitStep = document.getElementById("btn-export-split-step") as HTMLButtonElement | null;
 const btnExportSplitFabStep = document.getElementById("btn-export-split-fab-step") as HTMLButtonElement | null;
+const exportStlSub = document.getElementById("export-stl-sub");
+const export3mfSub = document.getElementById("export-3mf-sub");
+const exportSplitFabStepSub = document.getElementById("export-split-fab-step-sub");
 const btnExportJson = document.getElementById("btn-export-json") as HTMLButtonElement;
 const btnLoadJson = document.getElementById("btn-load-json") as HTMLButtonElement;
 const inputLoadJsonFile = document.getElementById("input-load-json-file") as HTMLInputElement;
@@ -479,6 +488,9 @@ const splitRatioVal = document.getElementById("split-ratio-val")!;
 const sliderSplitExplodeGap = document.getElementById("split-explode-gap") as HTMLInputElement;
 const splitExplodeVal = document.getElementById("split-explode-val")!;
 const btnExportSplitAll = document.getElementById("btn-export-split-all") as HTMLButtonElement;
+const btnExportSplitAll3mf = document.getElementById(
+  "btn-export-split-all-3mf",
+) as HTMLButtonElement | null;
 const btnExportSplitAllStep = document.getElementById("btn-export-split-all-step") as HTMLButtonElement | null;
 const btnExportSplitAllFabStep = document.getElementById("btn-export-split-all-fab-step") as HTMLButtonElement | null;
 const inputSparHoleTolerance = document.getElementById("spar-hole-tolerance") as HTMLInputElement;
@@ -528,6 +540,8 @@ const inputSupportFinFootHeight = document.getElementById(
 ) as HTMLInputElement;
 const inputSupportFinTFlange = document.getElementById("support-fin-t-flange") as HTMLInputElement;
 const supportFinsStatus = document.getElementById("support-fins-status")!;
+const btnExportFinsStl = document.getElementById("btn-export-fins-stl") as HTMLButtonElement | null;
+const btnExportFins3mf = document.getElementById("btn-export-fins-3mf") as HTMLButtonElement | null;
 
 const selectHeatmapMode = document.getElementById("heatmap-mode") as HTMLSelectElement;
 const viewportHeatmapLegend = document.getElementById("viewport-heatmap-legend")!;
@@ -905,6 +919,53 @@ function syncSupportFinButtons() {
   }
 }
 
+function hasActiveBladeFabrication(): boolean {
+  const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
+  return (
+    getActiveSupportFinMode() !== "off" ||
+    splitParts > 1 ||
+    selectAlignShape.value !== "none" ||
+    inputSparHoleEnabled.checked
+  );
+}
+
+function syncExportMenuLabels() {
+  const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
+  const finMode = getActiveSupportFinMode();
+  const features: string[] = [];
+  if (splitParts > 1) features.push(`${splitParts}-part`);
+  if (splitParts > 1 && selectAlignShape.value !== "none") features.push("joints");
+  if (inputSparHoleEnabled.checked) features.push("CF bore");
+  if (finMode !== "off") features.push("support fins");
+
+  const part = selectExportPart.value;
+  if (part === "blade" && features.length > 0) {
+    const summary = features.join(" + ");
+    if (exportStlSub) exportStlSub.textContent = `Blade (${summary}) binary STL`;
+    if (export3mfSub) export3mfSub.textContent = `Multi-object Blade (${summary}) 3MF`;
+  } else if (part === "hub") {
+    if (exportStlSub) exportStlSub.textContent = "Hub Only watertight binary STL";
+    if (export3mfSub) export3mfSub.textContent = "Hub Only 3MF package";
+  } else {
+    if (exportStlSub) exportStlSub.textContent = "Watertight binary triangle mesh (Blade + Hub)";
+    if (export3mfSub) export3mfSub.textContent = "Bambu Lab / PrusaSlicer color package (Blade + Hub)";
+  }
+
+  if (exportSplitFabStepSub) {
+    exportSplitFabStepSub.textContent =
+      finMode !== "off"
+        ? "Split solids with spar tube bore, alignment joints & support fins"
+        : "Split solids with spar tube bore & alignment joints";
+  }
+}
+
+function ensureBladeExportTarget() {
+  if (hasActiveBladeFabrication() && selectExportPart.value === "assembly") {
+    selectExportPart.value = "blade";
+  }
+  syncExportMenuLabels();
+}
+
 function buildFabricationOverridesJson(
   overrideActivePart?: number | null,
   stepMode?: "smooth" | "features",
@@ -964,7 +1025,7 @@ function buildFabricationOverridesJson(
     }
   }
   const finMode = getActiveSupportFinMode();
-  if (finMode !== "off" && !stepMode) {
+  if (finMode !== "off" && stepMode !== "smooth") {
     dto.support_fin_mode = finMode;
     dto.support_fin_gap_mm = Math.max(
       0.08,
@@ -2402,7 +2463,7 @@ function rebuild3D(design: Design) {
           faces: "Faces",
         };
         const warnNote = finRep.warnings.length > 0 ? ` · ${finRep.warnings[0]}` : "";
-        supportFinsStatus.textContent = `${modeLabelMap[activeFinMode]} · ${finRep.fin_count} fins · ${finRep.tine_count} tines · +${finRep.estimated_mass_g.toFixed(1)} g PLA (STL & 3MF)${warnNote}`;
+        supportFinsStatus.textContent = `${modeLabelMap[activeFinMode]} · ${finRep.fin_count} fins · ${finRep.tine_count} tines · +${finRep.estimated_mass_g.toFixed(1)} g PLA (STL, 3MF & Joint STEP)${warnNote}`;
         supportFinsStatus.classList.toggle("ok", finRep.fin_count > 0 && finRep.warnings.length === 0);
         supportFinsStatus.classList.toggle("warn", finRep.fin_count === 0 || finRep.warnings.length > 0);
         if (viewMode === "single" && inputSupportFinsShow3d.checked) {
@@ -2642,6 +2703,7 @@ function rebuild3D(design: Design) {
 
     scene.add(rotorGroup);
     applyMeshChordOffset();
+    syncExportMenuLabels();
 
     updateStats(elapsed, meshStats);
   } catch (err) {
@@ -3691,6 +3753,7 @@ function applyFabricationSnapshotToDom(fab: FabricationSnapshot) {
   inputSupportFinFootHeight.value = (fab.support_fin_foot_height_mm ?? 0.8).toFixed(1);
   inputSupportFinTFlange.checked = fab.support_fin_outer_t_flange !== false;
   syncSupportFinButtons();
+  ensureBladeExportTarget();
 }
 
 function readCurrentWorkbenchUiSnapshot(): WorkbenchUiSnapshot {
@@ -4567,9 +4630,16 @@ function triggerBlobDownload(bytes: Uint8Array | string, filename: string, mime:
   setTimeout(() => URL.revokeObjectURL(url), 15_000);
 }
 
-function buildFreshWingletStlBytes(design: Design, winglet: WingletConfig): Uint8Array {
+function buildFreshWingletStlBytes(
+  design: Design,
+  winglet: WingletConfig,
+  overrideActivePart?: number | null,
+): Uint8Array {
   // Build an unexploded mesh (explode_gap_mm = 0) so winglet STL is always fresh and print-ready
-  const rawFab = JSON.parse(buildFabricationOverridesJson()) as Record<string, unknown>;
+  const rawFab = JSON.parse(buildFabricationOverridesJson(overrideActivePart)) as Record<
+    string,
+    unknown
+  >;
   delete rawFab.explode_gap_mm;
   const fabJsonStr = JSON.stringify(rawFab);
   const meshData = build_mesh(JSON.stringify(design), fabJsonStr);
@@ -4624,9 +4694,13 @@ async function handleExport(format: "stl" | "3mf" | "step") {
       ? `-part${Number.parseInt(selectSplitActivePart.value, 10) + 1}`
       : "";
   const holeSuffix = part !== "hub" && inputSparHoleEnabled.checked ? "-cfhole" : "";
+  const jointSuffix =
+    part === "blade" && format !== "step" && splitParts > 1 && selectAlignShape.value !== "none"
+      ? "-joint"
+      : "";
   const finSuffix =
     part === "blade" && format !== "step" && getActiveSupportFinMode() !== "off" ? "-fins" : "";
-  const baseName = `bladelab-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}-${part}${holeSuffix}${activePartSuffix}${finSuffix}`;
+  const baseName = `bladelab-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}-${part}${holeSuffix}${activePartSuffix}${jointSuffix}${finSuffix}`;
   exportStatus.textContent = `Exporting ${format.toUpperCase()}...`;
 
   try {
@@ -4806,10 +4880,26 @@ for (const el of [
     if (el === inputSparHoleDepth) {
       sliderSparHoleDepth.value = inputSparHoleDepth.value;
     }
+    if (el === selectAlignShape && selectAlignShape.value !== "none") {
+      if ((Number.parseInt(selectSplitParts.value, 10) || 1) < 2) {
+        selectSplitParts.value = "2";
+      }
+    }
+    if (el === inputSparHoleEnabled || el === selectSplitParts || el === selectAlignShape) {
+      ensureBladeExportTarget();
+    }
     rebuild3D(workingDesign);
     scheduleAutoSave();
   });
   el.addEventListener("change", () => {
+    if (el === selectAlignShape && selectAlignShape.value !== "none") {
+      if ((Number.parseInt(selectSplitParts.value, 10) || 1) < 2) {
+        selectSplitParts.value = "2";
+      }
+    }
+    if (el === inputSparHoleEnabled || el === selectSplitParts || el === selectAlignShape) {
+      ensureBladeExportTarget();
+    }
     rebuild3D(workingDesign);
     scheduleAutoSave();
   });
@@ -4855,6 +4945,7 @@ for (const [btnId, shapeVal, sizeMm, lenMm] of [
       inputAlignSize.value = sizeMm.toFixed(1);
       inputAlignKeyLength.value = lenMm.toFixed(1);
     }
+    ensureBladeExportTarget();
     rebuild3D(workingDesign);
     scheduleAutoSave();
   });
@@ -4869,6 +4960,7 @@ for (const [btn, dia] of [
   btn.addEventListener("click", () => {
     inputSparHoleEnabled.checked = true;
     inputSparHoleDiameter.value = dia.toFixed(1);
+    ensureBladeExportTarget();
     rebuild3D(workingDesign);
     scheduleAutoSave();
   });
@@ -4881,21 +4973,26 @@ btnSparFullSpan.addEventListener("click", () => {
   inputSparHoleDepth.value = String(fullDepth);
   sliderSparHoleDepth.max = String(Math.round(bladeLen));
   sliderSparHoleDepth.value = String(fullDepth);
+  ensureBladeExportTarget();
   rebuild3D(workingDesign);
   scheduleAutoSave();
 });
 
-btnExportSplitAll.addEventListener("click", () => {
+function handleExportSplitAllStl() {
   const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
   const holeSuffix = inputSparHoleEnabled.checked ? "-cfhole" : "";
+  const jointSuffix = splitParts > 1 && selectAlignShape.value !== "none" ? "-joint" : "";
   const finSuffix = getActiveSupportFinMode() !== "off" ? "-fins" : "";
+  const winglet = readCurrentWingletConfig();
   exportStatus.textContent = `Exporting ${splitParts} split STL part(s)...`;
   try {
     const outputs: Array<{ bytes: Uint8Array; fname: string }> = [];
     for (let p = 0; p < splitParts; p++) {
       const fabJson = buildFabricationOverridesJson(p);
-      const bytes = export_fabricated_stl_bytes(JSON.stringify(workingDesign), fabJson);
-      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${finSuffix}.stl`;
+      const bytes = winglet.enabled
+        ? buildFreshWingletStlBytes(workingDesign, winglet, p)
+        : export_fabricated_stl_bytes(JSON.stringify(workingDesign), fabJson);
+      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${jointSuffix}${finSuffix}.stl`;
       outputs.push({ bytes, fname });
     }
     outputs.forEach(({ bytes, fname }, idx) => {
@@ -4909,19 +5006,53 @@ btnExportSplitAll.addEventListener("click", () => {
   } catch (err) {
     exportStatus.textContent = `STL split export failed: ${err instanceof Error ? err.message : String(err)}`;
   }
-});
+}
+
+function handleExportSplitAll3mf() {
+  const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
+  const holeSuffix = inputSparHoleEnabled.checked ? "-cfhole" : "";
+  const jointSuffix = splitParts > 1 && selectAlignShape.value !== "none" ? "-joint" : "";
+  const finSuffix = getActiveSupportFinMode() !== "off" ? "-fins" : "";
+  exportStatus.textContent = `Exporting ${splitParts} split 3MF part(s)...`;
+  try {
+    const outputs: Array<{ bytes: Uint8Array; fname: string }> = [];
+    for (let p = 0; p < splitParts; p++) {
+      const fabJson = buildFabricationOverridesJson(p);
+      const bytes = export_fabricated_3mf_bytes(JSON.stringify(workingDesign), fabJson);
+      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${jointSuffix}${finSuffix}.3mf`;
+      outputs.push({ bytes, fname });
+    }
+    const mime = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml";
+    outputs.forEach(({ bytes, fname }, idx) => {
+      if (idx === 0) {
+        triggerBlobDownload(bytes, fname, mime);
+      } else {
+        setTimeout(() => triggerBlobDownload(bytes, fname, mime), idx * 180);
+      }
+    });
+    exportStatus.textContent = `Saved ${splitParts} split 3MF part(s)`;
+  } catch (err) {
+    exportStatus.textContent = `3MF split export failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+btnExportSplitAll.addEventListener("click", handleExportSplitAllStl);
+btnExportSplitStlMenu?.addEventListener("click", handleExportSplitAllStl);
+btnExportSplitAll3mf?.addEventListener("click", handleExportSplitAll3mf);
+btnExportSplit3mfMenu?.addEventListener("click", handleExportSplitAll3mf);
 
 function handleExportSplitAllStep(stepMode: "smooth" | "features" = "smooth") {
   const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
   const holeSuffix = inputSparHoleEnabled.checked ? "-cfhole" : "";
   const modeSuffix = stepMode === "features" ? "-joints" : "-smooth";
+  const finSuffix = stepMode === "features" && getActiveSupportFinMode() !== "off" ? "-fins" : "";
   exportStatus.textContent = `Exporting ${splitParts} split STEP part(s) (${stepMode})...`;
   try {
     const outputs: Array<{ stepText: string; fname: string }> = [];
     for (let p = 0; p < splitParts; p++) {
       const fabJson = buildFabricationOverridesJson(p, stepMode);
       const stepText = export_fabricated_step(JSON.stringify(workingDesign), fabJson);
-      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${modeSuffix}.step`;
+      const fname = `bladelab-R${workingDesign.rotor.radius_mm}-part${p + 1}of${splitParts}${holeSuffix}${modeSuffix}${finSuffix}.step`;
       outputs.push({ stepText, fname });
     }
     outputs.forEach(({ stepText, fname }, idx) => {
@@ -4942,9 +5073,28 @@ btnExportSplitStep?.addEventListener("click", () => handleExportSplitAllStep("sm
 btnExportSplitAllFabStep?.addEventListener("click", () => handleExportSplitAllStep("features"));
 btnExportSplitFabStep?.addEventListener("click", () => handleExportSplitAllStep("features"));
 
+function handleExportPrintableBlade(format: "stl" | "3mf") {
+  selectExportPart.value = "blade";
+  syncExportMenuLabels();
+  const splitParts = Math.max(1, Number.parseInt(selectSplitParts.value, 10) || 1);
+  if (splitParts > 1 && selectSplitActivePart.value === "all") {
+    if (format === "3mf") {
+      handleExportSplitAll3mf();
+    } else {
+      handleExportSplitAllStl();
+    }
+    return;
+  }
+  void handleExport(format);
+}
+
+btnExportFinsStl?.addEventListener("click", () => handleExportPrintableBlade("stl"));
+btnExportFins3mf?.addEventListener("click", () => handleExportPrintableBlade("3mf"));
+
 // ---- Vertical Support Fins Listeners ----
 function applySupportFinSelectionChange() {
   syncSupportFinButtons();
+  ensureBladeExportTarget();
   if (inputSupportFinsEnabled.checked && viewMode !== "single") {
     setViewportMode("single");
   } else {
@@ -5091,7 +5241,22 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
-[btnExportStl, btnExport3mf, btnExportNoseMenu, btnExportStep, btnExportJson, btnLoadJson].forEach((btn) => {
+selectExportPart.addEventListener("change", () => {
+  syncExportMenuLabels();
+});
+
+[
+  btnExportStl,
+  btnExport3mf,
+  btnExportSplitStlMenu,
+  btnExportSplit3mfMenu,
+  btnExportNoseMenu,
+  btnExportStep,
+  btnExportSplitStep,
+  btnExportSplitFabStep,
+  btnExportJson,
+  btnLoadJson,
+].forEach((btn) => {
   btn?.addEventListener("click", () => {
     exportDropdownMenu?.classList.remove("open");
     btnExportMain?.setAttribute("aria-expanded", "false");
@@ -7315,6 +7480,7 @@ if (!restoredOnStartup) {
   rebuild3D(workingDesign);
   flushAutoSaveNow("Auto-saved");
 }
+syncExportMenuLabels();
 
 // 2. If a ?gist=<gist_id> URL parameter was passed, fetch and apply asynchronously without blocking initial 3D viewport
 const urlParams = new URLSearchParams(window.location.search);

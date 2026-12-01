@@ -3080,7 +3080,76 @@ test("Vertical Breakaway Support Fins WASM engine, STL/3MF exports, and Workbenc
     'id="support-fin-foot-height"',
     'id="support-fin-t-flange"',
     'id="support-fins-status"',
+    'id="btn-export-split-all-3mf"',
+    'id="btn-export-split-stl-menu"',
+    'id="btn-export-split-3mf-menu"',
+    'id="btn-export-fins-stl"',
+    'id="btn-export-fins-3mf"',
+    'id="export-stl-sub"',
+    'id="export-3mf-sub"',
+    'id="export-split-fab-step-sub"',
   ]) {
     assert.ok(html.includes(id), `Missing support fin control ${id}`);
+  }
+});
+
+test("Combined Blade + Interlocking Joint + Vertical Support Fins STL, 3MF, and Joint STEP exports", () => {
+  const require = createRequire(import.meta.url);
+  const wasm = require("../../target/glue-node/blade_wasm.js");
+  const designStr = JSON.stringify(initialDesign);
+
+  for (const part of [0, 1]) {
+    const jointOnlyJson = JSON.stringify({
+      split_parts: 2,
+      split_ratio: 0.5,
+      active_part: part,
+      align_shape: "contour",
+      align_height_mm: 8.0,
+      align_min_wall_mm: 1.2,
+    });
+    const finsOnlyJson = JSON.stringify({
+      split_parts: 2,
+      split_ratio: 0.5,
+      active_part: part,
+      support_fin_mode: "both",
+    });
+    const combinedJson = JSON.stringify({
+      split_parts: 2,
+      split_ratio: 0.5,
+      active_part: part,
+      align_shape: "contour",
+      align_height_mm: 8.0,
+      align_min_wall_mm: 1.2,
+      support_fin_mode: "both",
+    });
+
+    const stlJoint = wasm.export_fabricated_stl_bytes(designStr, jointOnlyJson);
+    const stlFins = wasm.export_fabricated_stl_bytes(designStr, finsOnlyJson);
+    const stlCombined = wasm.export_fabricated_stl_bytes(designStr, combinedJson);
+    assert.ok(stlCombined.byteLength > stlJoint.byteLength, `part ${part} STL must exceed joint-only`);
+    assert.ok(stlCombined.byteLength > stlFins.byteLength, `part ${part} STL must exceed fins-only`);
+
+    const tmfFins = wasm.export_fabricated_3mf_bytes(designStr, finsOnlyJson);
+    const tmfCombined = wasm.export_fabricated_3mf_bytes(designStr, combinedJson);
+    assert.ok(tmfCombined.byteLength > tmfFins.byteLength, `part ${part} 3MF must include joint + fins`);
+    const tmfText = Buffer.from(tmfCombined).toString("utf8");
+    assert.ok(tmfText.includes('name="blade"'));
+    assert.ok(tmfText.includes('name="support_fins"'));
+    assert.ok(tmfText.includes('name="support_tines"'));
+    assert.ok(tmfText.includes("<components>"));
+
+    const featStep = wasm.export_fabricated_step(
+      designStr,
+      JSON.stringify({ ...JSON.parse(combinedJson), step_mode: "features" }),
+    );
+    const solidCount = (featStep.match(/MANIFOLD_SOLID_BREP/g) || []).length;
+    assert.ok(solidCount > 10, `part ${part} Joint STEP must contain blade+joint plus fin/tine solids (got ${solidCount})`);
+
+    const smoothStep = wasm.export_fabricated_step(
+      designStr,
+      JSON.stringify({ ...JSON.parse(combinedJson), step_mode: "smooth" }),
+    );
+    assert.ok(smoothStep.includes("B_SPLINE_SURFACE_WITH_KNOTS"));
+    assert.equal((smoothStep.match(/MANIFOLD_SOLID_BREP/g) || []).length, 1);
   }
 });

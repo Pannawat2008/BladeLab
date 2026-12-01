@@ -3195,11 +3195,19 @@
             <div class="export-menu-header">3D Printing &amp; Meshes</div>
             <button id="btn-export-stl" type="button" role="menuitem" class="export-menu-item">
               <strong>STL Mesh</strong>
-              <span class="export-menu-sub">Watertight binary triangle mesh</span>
+              <span id="export-stl-sub" class="export-menu-sub">Watertight binary triangle mesh</span>
             </button>
             <button id="btn-export-3mf" type="button" role="menuitem" class="export-menu-item">
               <strong>3MF Package</strong>
-              <span class="export-menu-sub">Bambu Lab / PrusaSlicer color package</span>
+              <span id="export-3mf-sub" class="export-menu-sub">Bambu Lab / PrusaSlicer color package</span>
+            </button>
+            <button id="btn-export-split-stl-menu" type="button" role="menuitem" class="export-menu-item">
+              <strong>Export Split Parts (.STL with Joints &amp; Fins)</strong>
+              <span class="export-menu-sub">Each printable segment seated flat with joints, bore &amp; fins</span>
+            </button>
+            <button id="btn-export-split-3mf-menu" type="button" role="menuitem" class="export-menu-item">
+              <strong>Export Split Parts (.3MF with Joints &amp; Fins)</strong>
+              <span class="export-menu-sub">Multi-object Bambu / PrusaSlicer 3MF per segment</span>
             </button>
             <button id="btn-export-nose-menu" type="button" role="menuitem" class="export-menu-item">
               <strong>Nose Cone (.STL)</strong>
@@ -3217,7 +3225,7 @@
             </button>
             <button id="btn-export-split-fab-step" type="button" role="menuitem" class="export-menu-item">
               <strong>Export Split Parts (.STEP with Joints)</strong>
-              <span class="export-menu-sub">Split solids with spar tube bore &amp; alignment joints</span>
+              <span id="export-split-fab-step-sub" class="export-menu-sub">Split solids with spar tube bore, joints &amp; support fins</span>
             </button>
             <button id="btn-export-json" type="button" role="menuitem" class="export-menu-item">
               <strong>Export Snapshot JSON</strong>
@@ -3792,6 +3800,10 @@
             </details>
 
             <div id="support-fins-status" class="fit-badge">Support fins off — enable for tall upright prints</div>
+            <div class="grid-2" style="margin-top: 8px; gap: 5px">
+              <button id="btn-export-fins-stl" class="btn-primary btn-mini" type="button" title="Download printable blade STL with active joints, spar bore, and support fins">Export STL (+Fins)</button>
+              <button id="btn-export-fins-3mf" class="btn-secondary btn-mini" type="button" title="Download multi-object 3MF (blade + joints + support fins + tines)">Export 3MF (+Fins)</button>
+            </div>
           </div>
 
           <div class="card-box" style="margin-top: 8px">
@@ -3967,10 +3979,11 @@
 
             <div id="align-status" class="fit-badge">Alignment off</div>
 
-            <div class="grid-3" style="margin-top: 8px; gap: 5px">
-              <button id="btn-export-split-all" class="btn-primary btn-mini" type="button" title="Download all split segments as binary STL">Split STL</button>
-              <button id="btn-export-split-all-step" class="btn-secondary btn-mini" type="button" title="Download smooth B-spline STEP solids">Split STEP</button>
-              <button id="btn-export-split-all-fab-step" class="btn-secondary btn-mini" type="button" title="Download STEP solids with bore and joint features">Joint STEP</button>
+            <div class="grid-2" style="margin-top: 8px; gap: 5px">
+              <button id="btn-export-split-all" class="btn-primary btn-mini" type="button" title="Download all split segments as binary STL (with joints, spar bore &amp; support fins)">Split STL</button>
+              <button id="btn-export-split-all-3mf" class="btn-primary btn-mini" type="button" title="Download all split segments as multi-object 3MF (blade + joints + support fins)">Split 3MF</button>
+              <button id="btn-export-split-all-step" class="btn-secondary btn-mini" type="button" title="Download smooth B-spline STEP solids (with spar bore)">Split STEP</button>
+              <button id="btn-export-split-all-fab-step" class="btn-secondary btn-mini" type="button" title="Download STEP solids with spar bore, interlocking joints &amp; support fins">Joint STEP</button>
             </div>
           </div>
 
