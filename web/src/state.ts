@@ -972,8 +972,8 @@ export function renderSectionStackSvgMarkup(
   const maxChord = Math.max(1, sections.root.chord_mm, sections.mid.chord_mm, sections.tip.chord_mm);
   const scale = 224 / maxChord;
   const colors: Record<SectionKey, string> = isAtelier
-    ? { root: "#e8451e", mid: "#1d4ed8", tip: "#047857" }
-    : { root: "#f6b94d", mid: "#8ea6ff", tip: "#6fd6a6" };
+    ? { root: "#b45309", mid: "#0284c7", tip: "#059669" }
+    : { root: "#fbbf24", mid: "#38bdf8", tip: "#34d399" };
   const samples = 40;
 
   const outline = (key: SectionKey): string => {
@@ -1022,15 +1022,15 @@ export function renderSectionStackSvgMarkup(
       return `<polygon points="${outline(key)}" fill="${colors[key]}" fill-opacity="${on ? (isAtelier ? 0.24 : 0.34) : 0.12}" stroke="${colors[key]}" stroke-width="${on ? 1.8 : 1}" stroke-opacity="${on ? 1 : 0.7}" />`;
     })
     .join("");
-  const vGuide = isAtelier ? "rgba(29,78,216,0.22)" : "rgba(238,240,245,0.16)";
-  const hGuide = isAtelier ? "rgba(29,78,216,0.12)" : "rgba(238,240,245,0.08)";
-  const dotColor = isAtelier ? "#e8451e" : "#f59e0b";
-  const textColor = isAtelier ? "#475569" : "#8b93a7";
+  const vGuide = isAtelier ? "rgba(17,24,39,0.14)" : "rgba(148,163,184,0.18)";
+  const hGuide = isAtelier ? "rgba(17,24,39,0.08)" : "rgba(148,163,184,0.10)";
+  const dotColor = isAtelier ? "#b45309" : "#fbbf24";
+  const textColor = isAtelier ? "#5a6577" : "#818fa3";
   return `<line x1="${cx}" y1="14" x2="${cx}" y2="${h - 14}" stroke="${vGuide}" stroke-dasharray="3 3" />
 <line x1="12" y1="${cy}" x2="${w - 12}" y2="${cy}" stroke="${hGuide}" />
 ${polys}
 <circle cx="${cx}" cy="${cy}" r="2.5" fill="${dotColor}" />
-<text x="${cx + 6}" y="22" font-size="10" fill="${textColor}" font-family="IBM Plex Mono, monospace">pitch axis 25% c</text>`;
+<text x="${cx + 6}" y="22" font-size="10" fill="${textColor}" font-family="'IBM Plex Mono', ui-monospace, monospace">pitch axis 25% c</text>`;
 }
 
 /**
@@ -1607,15 +1607,15 @@ export function renderCpTsrSvgMarkup(
   } = {},
 ): string {
   const isAtelier = options.theme === "atelier";
-  const axisColor = isAtelier ? "rgba(29,78,216,0.16)" : "rgba(148,163,184,0.16)";
-  const gridColor = isAtelier ? "rgba(29,78,216,0.10)" : "rgba(148,163,184,0.10)";
-  const labelColor = isAtelier ? "#475569" : "#7c879b";
-  const betzColor = isAtelier ? "#e8451e" : "#fbbf24";
-  const designTsrColor = isAtelier ? "rgba(29,78,216,0.32)" : "rgba(148,163,184,0.22)";
-  const baseAColor = isAtelier ? "#64748b" : "#7c879b";
-  const curveColor = isAtelier ? "#1d4ed8" : "#22d3ee";
-  const dotStroke = isAtelier ? "#ffffff" : "#090b10";
-  const chLineColor = isAtelier ? "#18181b" : "#f1f5f9";
+  const axisColor = isAtelier ? "rgba(17,24,39,0.16)" : "rgba(148,163,184,0.18)";
+  const gridColor = isAtelier ? "rgba(17,24,39,0.08)" : "rgba(148,163,184,0.10)";
+  const labelColor = isAtelier ? "#5a6577" : "#818fa3";
+  const betzColor = isAtelier ? "#b45309" : "#fbbf24";
+  const designTsrColor = isAtelier ? "rgba(2,132,199,0.34)" : "rgba(56,189,248,0.28)";
+  const baseAColor = isAtelier ? "#5a6577" : "#818fa3";
+  const curveColor = isAtelier ? "#0284c7" : "#38bdf8";
+  const dotStroke = isAtelier ? "#ffffff" : "#151a22";
+  const chLineColor = isAtelier ? "#111827" : "#f1f5f9";
 
   const w = 320;
   const h = 155;
@@ -1647,13 +1647,13 @@ export function renderCpTsrSvgMarkup(
     `<line x1="${padX}" y1="${gridY30}" x2="${w - padX}" y2="${gridY30}" stroke="${gridColor}" stroke-width="1" />`,
     `<line x1="${padX}" y1="${gridY45}" x2="${w - padX}" y2="${gridY45}" stroke="${gridColor}" stroke-width="1" />`,
     `<line class="betz-limit" x1="${padX}" y1="${betzY}" x2="${w - padX}" y2="${betzY}" stroke="${betzColor}" stroke-width="1.2" stroke-dasharray="4 3" />`,
-    `<text x="${w - padX}" y="${Number(betzY) - 4}" text-anchor="end" fill="${betzColor}" font-size="9" font-family="'JetBrains Mono', monospace">Betz 0.593</text>`,
-    `<text x="${padX - 4}" y="${Number(gridY45) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">.45</text>`,
-    `<text x="${padX - 4}" y="${Number(gridY30) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">.30</text>`,
-    `<text x="${padX - 4}" y="${Number(gridY15) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">.15</text>`,
-    `<text x="${padX}" y="${h - 5}" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">λ 1</text>`,
-    `<text x="${toX(5).toFixed(1)}" y="${h - 5}" text-anchor="middle" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">5</text>`,
-    `<text x="${w - padX}" y="${h - 5}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'JetBrains Mono', monospace">9.5</text>`,
+    `<text x="${w - padX}" y="${Number(betzY) - 4}" text-anchor="end" fill="${betzColor}" font-size="9" font-family="'IBM Plex Mono', ui-monospace, monospace">Betz 0.593</text>`,
+    `<text x="${padX - 4}" y="${Number(gridY45) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">.45</text>`,
+    `<text x="${padX - 4}" y="${Number(gridY30) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">.30</text>`,
+    `<text x="${padX - 4}" y="${Number(gridY15) + 3}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">.15</text>`,
+    `<text x="${padX}" y="${h - 5}" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">λ 1</text>`,
+    `<text x="${toX(5).toFixed(1)}" y="${h - 5}" text-anchor="middle" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">5</text>`,
+    `<text x="${w - padX}" y="${h - 5}" text-anchor="end" fill="${labelColor}" font-size="8.5" font-family="'IBM Plex Mono', ui-monospace, monospace">9.5</text>`,
   ];
 
   if (options.designTsr !== undefined && Number.isFinite(options.designTsr)) {
@@ -1791,16 +1791,16 @@ export function renderAirfoilSectionSvgMarkup(
   theme: UiStyleMode = "dark",
 ): string {
   const isAtelier = theme === "atelier";
-  const chordDatumColor = isAtelier ? "#cbd5e1" : "#262c3a";
-  const contourFill = isAtelier ? "rgba(29, 78, 216, 0.14)" : "rgba(56, 189, 248, 0.14)";
-  const contourStroke = isAtelier ? "#1d4ed8" : "#38bdf8";
-  const camberColor = isAtelier ? "#64748b" : "#7a8296";
-  const pitchColor = isAtelier ? "#e8451e" : "#f59e0b";
-  const boreFill = isAtelier ? "rgba(4, 120, 87, 0.18)" : "rgba(76, 195, 138, 0.22)";
-  const boreStroke = isAtelier ? "#047857" : "#4cc38a";
-  const jointFill = isAtelier ? "rgba(232, 69, 30, 0.22)" : "rgba(245, 158, 11, 0.28)";
-  const dotStroke = isAtelier ? "#ffffff" : "#07080d";
-  const labelColor = isAtelier ? "#1e293b" : "#7a8296";
+  const chordDatumColor = isAtelier ? "#cbd5e1" : "#252e3c";
+  const contourFill = isAtelier ? "rgba(2, 132, 199, 0.14)" : "rgba(56, 189, 248, 0.14)";
+  const contourStroke = isAtelier ? "#0284c7" : "#38bdf8";
+  const camberColor = isAtelier ? "#5a6577" : "#818fa3";
+  const pitchColor = isAtelier ? "#b45309" : "#fbbf24";
+  const boreFill = isAtelier ? "rgba(5, 150, 105, 0.16)" : "rgba(52, 211, 153, 0.20)";
+  const boreStroke = isAtelier ? "#059669" : "#34d399";
+  const jointFill = isAtelier ? "rgba(180, 83, 9, 0.18)" : "rgba(251, 191, 36, 0.24)";
+  const dotStroke = isAtelier ? "#ffffff" : "#151a22";
+  const labelColor = isAtelier ? "#111827" : "#818fa3";
 
   const w = 320;
   const h = 92;
@@ -3284,14 +3284,14 @@ export function renderWindPowerCurveSvgMarkup(
   theme: UiStyleMode = "dark",
 ): string {
   const isAtelier = theme === "atelier";
-  const axisColor = isAtelier ? "rgba(29,78,216,0.18)" : "rgba(148,163,184,0.18)";
-  const midGridColor = isAtelier ? "rgba(29,78,216,0.10)" : "rgba(148,163,184,0.10)";
-  const cutInColor = isAtelier ? "#e8451e" : "#fbbf24";
-  const mechColor = isAtelier ? "#1d4ed8" : "#22d3ee";
-  const elecColor = isAtelier ? "#047857" : "#34d399";
-  const labelColor = isAtelier ? "#475569" : "#7c879b";
-  const chLineColor = isAtelier ? "#18181b" : "#f1f5f9";
-  const dotStroke = isAtelier ? "#ffffff" : "#090b10";
+  const axisColor = isAtelier ? "rgba(17,24,39,0.16)" : "rgba(148,163,184,0.18)";
+  const midGridColor = isAtelier ? "rgba(17,24,39,0.08)" : "rgba(148,163,184,0.10)";
+  const cutInColor = isAtelier ? "#b45309" : "#fbbf24";
+  const mechColor = isAtelier ? "#0284c7" : "#38bdf8";
+  const elecColor = isAtelier ? "#059669" : "#34d399";
+  const labelColor = isAtelier ? "#5a6577" : "#818fa3";
+  const chLineColor = isAtelier ? "#111827" : "#f1f5f9";
+  const dotStroke = isAtelier ? "#ffffff" : "#151a22";
 
   const width = 320;
   const height = 148;
@@ -3328,12 +3328,12 @@ export function renderWindPowerCurveSvgMarkup(
     `<line x1="${cutInX}" y1="${padT}" x2="${cutInX}" y2="${padT + plotH}" stroke="${cutInColor}" stroke-width="1.2" stroke-dasharray="3 2" />`,
     `<path d="${mechPath}" fill="none" stroke="${mechColor}" stroke-width="2" />`,
     `<path d="${elecPath}" fill="none" stroke="${elecColor}" stroke-width="2" />`,
-    `<text x="${Number(cutInX) + 4}" y="${padT + 10}" fill="${cutInColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">Cut-in ${report.cut_in_mps.toFixed(1)} m/s</text>`,
-    `<text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">${Math.round(maxP)}W</text>`,
-    `<text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">0W</text>`,
-    `<text x="${padL}" y="${height - 8}" fill="${labelColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">2 m/s</text>`,
-    `<text x="${padL + plotW * 0.5}" y="${height - 8}" text-anchor="middle" fill="${labelColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">10 m/s</text>`,
-    `<text x="${padL + plotW}" y="${height - 8}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'JetBrains Mono', monospace">18 m/s</text>`,
+    `<text x="${Number(cutInX) + 4}" y="${padT + 10}" fill="${cutInColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">Cut-in ${report.cut_in_mps.toFixed(1)} m/s</text>`,
+    `<text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">${Math.round(maxP)}W</text>`,
+    `<text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">0W</text>`,
+    `<text x="${padL}" y="${height - 8}" fill="${labelColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">2 m/s</text>`,
+    `<text x="${padL + plotW * 0.5}" y="${height - 8}" text-anchor="middle" fill="${labelColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">10 m/s</text>`,
+    `<text x="${padL + plotW}" y="${height - 8}" text-anchor="end" fill="${labelColor}" font-size="9.5" font-family="'IBM Plex Mono', ui-monospace, monospace">18 m/s</text>`,
     `<g class="chart-crosshair" style="display:none;pointer-events:none">` +
       `<line class="ch-line" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="${chLineColor}" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" />` +
       `<circle class="ch-dot-primary" cx="${padL}" cy="${padT + plotH}" r="3.8" fill="${mechColor}" stroke="${dotStroke}" stroke-width="1.4" />` +

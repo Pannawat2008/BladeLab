@@ -184,7 +184,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x090b10);
 
 const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 1, 10000);
-camera.position.set(420, 320, 820);
+camera.position.set(465, 345, 920);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
@@ -240,21 +240,26 @@ function setGlobalIlluminationScale(scale: number) {
 }
 setGlobalIlluminationScale(1.35);
 
-let grid: THREE.GridHelper = new THREE.GridHelper(1800, 36, 0x93c5fd, 0xd8d3c6);
+let grid: THREE.GridHelper = new THREE.GridHelper(1800, 36, 0xc6cfdc, 0xdfe5ee);
 grid.position.y = -120;
 scene.add(grid);
+
+type WorkspaceKey = "setup" | "shape" | "analyze" | "build" | "nose" | "gearbox";
 
 let activeUiStyle: UiStyleMode =
   typeof localStorage !== "undefined" && localStorage.getItem(UI_STYLE_STORAGE_KEY) === "dark"
     ? "dark"
     : "atelier";
-let atelierStep: 1 | 2 | 3 | 4 = 1;
-let atelierSheetHidden = false;
-let lastShapeSectionId = "layer1-distributions";
+let activeWorkspace: WorkspaceKey = "setup";
+let lastBladeWorkspace: "setup" | "shape" | "analyze" | "build" = "setup";
+let inspectorCollapsed = false;
+let zen3dMode = false;
+let lastShapeSectionId = "layer2-sections";
+let activeGearTab: "calc" | "train" | "g1" | "g2" | "g3" = "calc";
 
 function applySceneTheme(style: UiStyleMode) {
-  const isAtelier = style === "atelier";
-  scene.background = new THREE.Color(isAtelier ? 0xf4f2ec : 0x090b10);
+  const isLight = style === "atelier";
+  scene.background = new THREE.Color(isLight ? 0xeef1f5 : 0x0e1217);
   scene.remove(grid);
   grid.geometry.dispose();
   if (Array.isArray(grid.material)) {
@@ -265,39 +270,27 @@ function applySceneTheme(style: UiStyleMode) {
   grid = new THREE.GridHelper(
     1800,
     36,
-    isAtelier ? 0x93c5fd : 0x2c3648,
-    isAtelier ? 0xd8d3c6 : 0x181f2b,
+    isLight ? 0xc6cfdc : 0x253041,
+    isLight ? 0xdfe5ee : 0x171e29,
   );
   grid.position.y = -120;
   scene.add(grid);
 }
 
 function updateCameraViewportOffset() {
-  if (innerWidth > 1180) {
-    if (studioMode === "nose") {
-      if (noseconeInspector?.classList.contains("open")) {
-        const offsetX =
-          activeUiStyle === "atelier"
-            ? Math.round((392 + 10) / 2)
-            : -Math.round((384 + 10) / 2);
-        camera.setViewOffset(innerWidth, innerHeight, offsetX, 0, innerWidth, innerHeight);
-      } else {
-        camera.clearViewOffset();
-      }
-      return;
-    }
-    if (
-      activeUiStyle === "atelier" &&
-      studioMode === "blade" &&
-      document.body.getAttribute("data-studio-mode") !== "gearbox" &&
-      !document.body.classList.contains("studio-gearbox-mode") &&
-      !atelierSheetHidden
-    ) {
-      const railW = innerWidth <= 1359 ? 344 : 376;
-      const offsetX = Math.round((railW + 10) / 2);
-      camera.setViewOffset(innerWidth, innerHeight, offsetX, 0, innerWidth, innerHeight);
-      return;
-    }
+  if (innerWidth > 1024 && !zen3dMode) {
+    const railW = 62;
+    const inspW = inspectorCollapsed ? 0 : innerWidth <= 1359 ? 336 : 360;
+    const occupiedLeft = railW + inspW;
+    camera.setViewOffset(
+      innerWidth,
+      innerHeight,
+      -Math.round(occupiedLeft / 2),
+      0,
+      innerWidth,
+      innerHeight,
+    );
+    return;
   }
   camera.clearViewOffset();
 }
@@ -320,19 +313,31 @@ const btnCamTip = document.getElementById("btn-cam-tip") as HTMLButtonElement;
 const btnExportMain = document.getElementById("btn-export-main") as HTMLButtonElement | null;
 const btnStyleAtelier = document.getElementById("btn-style-atelier") as HTMLButtonElement | null;
 const btnStyleDark = document.getElementById("btn-style-dark") as HTMLButtonElement | null;
-const atelierHudSpec = document.getElementById("atelier-hud-spec");
-const atelierHudCp = document.getElementById("atelier-hud-cp");
-const atelierHudPower = document.getElementById("atelier-hud-power");
-const atelierHudMs = document.getElementById("atelier-hud-ms");
-const atelierWizardHeader = document.getElementById("atelier-wizard-header");
-const atelierWizardFooter = document.getElementById("atelier-wizard-footer");
-const atelierStepTitle = document.getElementById("atelier-step-title");
-const atelierWizardProgress = document.getElementById("atelier-wizard-progress");
-const btnWizardPrev = document.getElementById("btn-wizard-prev") as HTMLButtonElement | null;
-const btnWizardNext = document.getElementById("btn-wizard-next") as HTMLButtonElement | null;
-const wizardStepButtons = document.querySelectorAll<HTMLButtonElement>(
-  "#atelier-wizard-steps button[data-wizard-step]",
+const workspaceBreadcrumb = document.getElementById("workspace-breadcrumb");
+const panelWorkspaceTitle = document.getElementById("panel-workspace-title");
+const railWorkspaceButtons = document.querySelectorAll<HTMLButtonElement>(
+  "#studio-rail button[data-workspace]",
 );
+const btnToggleInspector = document.getElementById("btn-toggle-inspector") as HTMLButtonElement | null;
+const canvasTelemetryPill = document.getElementById("canvas-telemetry-pill") as HTMLButtonElement | null;
+const hudCpWrap = document.getElementById("hud-cp-wrap");
+const hudCpVal = document.getElementById("hud-cp-val");
+const hudPowerVal = document.getElementById("hud-power-val");
+const hudPeekIcon = document.getElementById("hud-peek-icon");
+const miniCpPopover = document.getElementById("mini-cp-popover");
+const miniCpPeak = document.getElementById("mini-cp-peak");
+const miniCpSvg = document.getElementById("mini-cp-svg");
+const btnCloseMiniCp = document.getElementById("btn-close-mini-cp") as HTMLButtonElement | null;
+const btnMiniOpenAnalyze = document.getElementById("btn-mini-open-analyze") as HTMLButtonElement | null;
+const buildSubnavButtons = document.querySelectorAll<HTMLButtonElement>(
+  "#build-subnav button[data-build-tab]",
+);
+const buildPanes = document.querySelectorAll<HTMLElement>("[data-build-pane]");
+const noseSubnavButtons = document.querySelectorAll<HTMLButtonElement>(
+  "#nose-subnav button[data-nose-tab]",
+);
+const nosePanes = document.querySelectorAll<HTMLElement>("[data-nose-pane]");
+const gearPanes = document.querySelectorAll<HTMLElement>("[data-gear-pane]");
 const exportDropdownMenu = document.getElementById("export-dropdown-menu");
 const selectExportPart = document.getElementById("export-part") as HTMLSelectElement;
 const btnExportStl = document.getElementById("btn-export-stl") as HTMLButtonElement;
@@ -388,16 +393,12 @@ const sliderGlobalLight = document.getElementById("global-light-intensity") as H
 const globalLightVal = document.getElementById("global-light-val")!;
 
 // ---- Collective Pitch & Feathering Controls ----
-const inputTbCollectivePitch = document.getElementById("tb-collective-pitch") as HTMLInputElement | null;
-const tbPitchVal = document.getElementById("tb-pitch-val");
-const btnPitchFeather = document.getElementById("btn-pitch-feather") as HTMLButtonElement | null;
 const inputRotorCollectivePitch = document.getElementById("rotor-collective-pitch") as HTMLInputElement | null;
 const rotorCollectivePitchVal = document.getElementById("rotor-collective-pitch-val");
 const collectivePitchBadge = document.getElementById("collective-pitch-badge");
 const btnPitchRun = document.getElementById("btn-pitch-run") as HTMLButtonElement | null;
 const btnPitchStart = document.getElementById("btn-pitch-start") as HTMLButtonElement | null;
 const btnPitchFeatherPanel = document.getElementById("btn-pitch-feather-panel") as HTMLButtonElement | null;
-const btnFlipBlade = document.getElementById("btn-flip-blade") as HTMLButtonElement | null;
 const btnFlipBladePanel = document.getElementById("btn-flip-blade-panel") as HTMLButtonElement | null;
 let collectivePitchDeg = 0.0;
 let bladeFlipped = true;
@@ -672,10 +673,6 @@ let latestNoseBladeCtxCache: NoseConeBladeContext = {
   collective_pitch_deg: 0,
 };
 
-const tabStudioBlade = document.getElementById("tab-studio-blade") as HTMLButtonElement | null;
-const tabStudioNose = document.getElementById("tab-studio-nose") as HTMLButtonElement | null;
-const tabStudioGearbox = document.getElementById("tab-studio-gearbox") as HTMLButtonElement | null;
-
 const noseconeInspector = document.getElementById("nosecone-inspector");
 const btnCloseNoseInspector = document.getElementById("btn-close-nose-inspector") as HTMLButtonElement | null;
 const btnToggleNoseInspector = document.getElementById("btn-toggle-nose-inspector") as HTMLButtonElement | null;
@@ -778,9 +775,6 @@ const btnTbGearExportAll = document.getElementById("btn-tb-gear-export-all") as 
 
 // ---- Gearbox Prototype DOM Elements ----
 const gearboxSummary = document.getElementById("gearbox-summary");
-const btnGearbox3dView = document.getElementById("btn-gearbox-3d-view") as HTMLButtonElement | null;
-const btnGearLayoutSide = document.getElementById("btn-gear-layout-side") as HTMLButtonElement | null;
-const btnGearLayoutMesh = document.getElementById("btn-gear-layout-mesh") as HTMLButtonElement | null;
 const btnGearPresetGear425 = document.getElementById("btn-gear-preset-gear4-25") as HTMLButtonElement | null;
 const btnGearPresetGear45 = document.getElementById("btn-gear-preset-gear4-5") as HTMLButtonElement | null;
 const btnGearPresetComp11 = document.getElementById("btn-gear-preset-comp-11") as HTMLButtonElement | null;
@@ -899,20 +893,13 @@ function setCollectivePitch(deg: number, triggerRebuild = true) {
     inputRotorCollectivePitch.value = String(collectivePitchDeg);
     setRangeFill(inputRotorCollectivePitch);
   }
-  if (inputTbCollectivePitch) {
-    inputTbCollectivePitch.value = String(collectivePitchDeg);
-    setRangeFill(inputTbCollectivePitch);
-  }
   if (rotorCollectivePitchVal) rotorCollectivePitchVal.textContent = valStr;
   if (collectivePitchBadge) collectivePitchBadge.textContent = valStr;
-  if (tbPitchVal) tbPitchVal.textContent = valStr;
 
   if (btnPitchRun) btnPitchRun.classList.toggle("active", Math.abs(collectivePitchDeg - 0) < 0.2);
   if (btnPitchStart) btnPitchStart.classList.toggle("active", Math.abs(collectivePitchDeg - 4) < 0.2);
   if (btnPitchFeatherPanel)
     btnPitchFeatherPanel.classList.toggle("active", Math.abs(collectivePitchDeg - 30) < 0.2);
-  if (btnPitchFeather)
-    btnPitchFeather.classList.toggle("active", Math.abs(collectivePitchDeg - 30) < 0.2);
 
   if (triggerRebuild) {
     rebuild3D(workingDesign);
@@ -922,10 +909,6 @@ function setCollectivePitch(deg: number, triggerRebuild = true) {
 
 function setBladeFlipped(flipped: boolean, triggerRebuild = true) {
   bladeFlipped = flipped;
-  if (btnFlipBlade) {
-    btnFlipBlade.classList.toggle("active", bladeFlipped);
-    btnFlipBlade.setAttribute("aria-pressed", String(bladeFlipped));
-  }
   if (btnFlipBladePanel) {
     btnFlipBladePanel.classList.toggle("active", bladeFlipped);
     btnFlipBladePanel.setAttribute("aria-pressed", String(bladeFlipped));
@@ -1595,8 +1578,6 @@ function applyGearboxConfigToDom(cfg: GearboxConfig) {
     stage2_tip_shortening_k: cfg.stage2_tip_shortening_k,
   };
 
-  btnGearLayoutSide?.classList.toggle("active", activeGearLayoutMode === "side_by_side");
-  btnGearLayoutMesh?.classList.toggle("active", activeGearLayoutMode === "meshed");
   btnTbGearLayoutSide?.classList.toggle("active", activeGearLayoutMode === "side_by_side");
   btnTbGearLayoutMesh?.classList.toggle("active", activeGearLayoutMode === "meshed");
   if (selectGearStageMode) selectGearStageMode.value = cfg.stage_mode;
@@ -1711,15 +1692,14 @@ function updateGearboxPanelUi(): GearboxConfig {
         : "";
     g3DiaBadge.textContent = `Øp ${m.g3_pitch_dia_mm.toFixed(1)} · Øo ${m.g3_outer_dia_mm.toFixed(1)} mm${x3Str}`;
   }
-  if (gear2Card) {
-    gear2Card.style.display = cfg.stage_mode === "direct_1stage" ? "none" : "block";
+  if (btnSelectGearG2) {
+    btnSelectGearG2.disabled = cfg.stage_mode === "direct_1stage";
+  }
+  if (cfg.stage_mode === "direct_1stage" && activeGearTab === "g2") {
+    setGearboxSubTab("train");
   }
   if (btnExportGear2) {
     btnExportGear2.disabled = cfg.stage_mode === "direct_1stage";
-  }
-  if (btnGearbox3dView) {
-    btnGearbox3dView.textContent =
-      viewMode === "gearbox" ? "3D: Gearbox (Switch to Rotor)" : "Show Gearbox in 3D";
   }
   if (gearboxMetricsReadout) {
     const centerInfo =
@@ -1753,6 +1733,18 @@ function highlightSelectedGearIn3D(gearIdx: number | null) {
   });
 }
 
+function setGearboxSubTab(tab: "calc" | "train" | "g1" | "g2" | "g3") {
+  activeGearTab = tab;
+  btnSelectGearCalc?.classList.toggle("active", tab === "calc");
+  btnSelectGearTrain?.classList.toggle("active", tab === "train");
+  btnSelectGearG1?.classList.toggle("active", tab === "g1");
+  btnSelectGearG2?.classList.toggle("active", tab === "g2");
+  btnSelectGearG3?.classList.toggle("active", tab === "g3");
+  gearPanes.forEach((pane) => {
+    pane.classList.toggle("gear-pane-active", pane.dataset.gearPane === tab);
+  });
+}
+
 function updateGearboxHud(gearIdx: number | null) {
   if (viewMode !== "gearbox") return;
   const cfg = readCurrentGearboxConfig();
@@ -1760,21 +1752,18 @@ function updateGearboxHud(gearIdx: number | null) {
 
   let datumText = "";
   if (gearIdx === 1) {
-    datumText = `GEAR 1 · ROTOR BULL GEAR (Z1 = ${cfg.g1_teeth}, Øp ${m.g1_pitch_dia_mm.toFixed(1)} mm, Face ${cfg.g1_face_width_mm} mm)`;
+    datumText = `G1 Bull Z1=${cfg.g1_teeth} Øp ${m.g1_pitch_dia_mm.toFixed(1)} mm`;
   } else if (gearIdx === 2) {
-    datumText = `GEAR 2 · COMPOUND IDLER (Z2w = ${cfg.g2_wheel_teeth}, Z2p = ${cfg.g2_pinion_teeth}, Øp ${m.g2_wheel_pitch_dia_mm.toFixed(1)} / ${m.g2_pinion_pitch_dia_mm.toFixed(1)} mm)`;
+    datumText = `G2 Idler Z2w=${cfg.g2_wheel_teeth} Z2p=${cfg.g2_pinion_teeth}`;
   } else if (gearIdx === 3) {
-    datumText = `GEAR 3 · GENERATOR PINION (Z3 = ${cfg.g3_teeth}, Øp ${m.g3_pitch_dia_mm.toFixed(1)} mm, Face ${cfg.g3_face_width_mm} mm)`;
+    datumText = `G3 Pinion Z3=${cfg.g3_teeth} Øp ${m.g3_pitch_dia_mm.toFixed(1)} mm`;
   } else {
-    datumText = `GEAR TRAIN G = ${m.total_ratio.toFixed(2)}:1 · m ${cfg.module_mm} · CLICK ANY GEAR IN 3D TO EDIT SETTINGS`;
+    datumText = `Gear Train m ${cfg.module_mm} · Click 3D gear to edit`;
   }
 
-  if (hudRotorSpec) {
-    hudRotorSpec.textContent = datumText;
-  }
-  if (atelierHudSpec) {
-    atelierHudSpec.textContent = datumText;
-  }
+  if (hudCpVal) hudCpVal.textContent = `${m.total_ratio.toFixed(2)}:1`;
+  if (hudPowerVal) hudPowerVal.textContent = `a ${m.center_distance_12_mm.toFixed(1)} mm`;
+  if (hudRotorSpec) hudRotorSpec.textContent = datumText;
 }
 
 function selectGear(gearIdx: 1 | 2 | 3 | null, openInspector: boolean = true) {
@@ -1782,50 +1771,39 @@ function selectGear(gearIdx: 1 | 2 | 3 | null, openInspector: boolean = true) {
   highlightSelectedGearIn3D(gearIdx);
 
   if (openInspector && gearboxInspector) {
+    inspectorCollapsed = false;
+    document.body.classList.remove("inspector-collapsed");
     gearboxInspector.classList.add("open");
     btnToggleGearboxInspector?.classList.add("active");
     btnToggleGearboxInspector?.setAttribute("aria-pressed", "true");
+    btnToggleInspector?.setAttribute("aria-pressed", "false");
+    updateCameraViewportOffset();
   }
 
-  // Update badge in inspector header
   if (gearInspectorActiveBadge) {
     if (gearIdx === 1) {
-      gearInspectorActiveBadge.textContent = "G1 · Bull";
-      gearInspectorActiveBadge.style.color = "#8fd9b6";
+      gearInspectorActiveBadge.textContent = "G1 Bull";
+      gearInspectorActiveBadge.style.color = "var(--accent)";
     } else if (gearIdx === 2) {
-      gearInspectorActiveBadge.textContent = "G2 · Compound";
-      gearInspectorActiveBadge.style.color = "#b84ba1";
+      gearInspectorActiveBadge.textContent = "G2 Idler";
+      gearInspectorActiveBadge.style.color = "var(--accent)";
     } else if (gearIdx === 3) {
-      gearInspectorActiveBadge.textContent = "G3 · Pinion";
-      gearInspectorActiveBadge.style.color = "#38bdf8";
+      gearInspectorActiveBadge.textContent = "G3 Pinion";
+      gearInspectorActiveBadge.style.color = "var(--accent)";
     } else {
       gearInspectorActiveBadge.textContent = "All Gears";
-      gearInspectorActiveBadge.style.color = "var(--text-secondary)";
+      gearInspectorActiveBadge.style.color = "var(--text-muted)";
     }
   }
 
-  // Update quick-nav buttons
-  btnSelectGearCalc?.classList.remove("active");
-  btnSelectGearTrain?.classList.toggle("active", gearIdx === null);
-  btnSelectGearG1?.classList.toggle("active", gearIdx === 1);
-  btnSelectGearG2?.classList.toggle("active", gearIdx === 2);
-  btnSelectGearG3?.classList.toggle("active", gearIdx === 3);
+  setGearboxSubTab(gearIdx === 1 ? "g1" : gearIdx === 2 ? "g2" : gearIdx === 3 ? "g3" : "train");
 
-  // Update card highlights
   const g1Card = document.getElementById("gear1-card");
   const g2Card = document.getElementById("gear2-card");
   const g3Card = document.getElementById("gear3-card");
-  const trainCard = document.getElementById("gear-train-card");
   g1Card?.classList.toggle("card-selected", gearIdx === 1);
   g2Card?.classList.toggle("card-selected", gearIdx === 2);
   g3Card?.classList.toggle("card-selected", gearIdx === 3);
-
-  if (gearIdx !== null) {
-    const targetCard = document.getElementById(`gear${gearIdx}-card`);
-    targetCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  } else {
-    trainCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
 
   updateGearboxHud(gearIdx);
 }
@@ -2033,9 +2011,11 @@ function updateNosePanelUi(design: Design, overrideMetrics?: NoseConeMetrics): N
   }
 
   if (studioMode === "nose") {
-    const datumText = `NOSE · ${profileLabels[cfg.aero_profile].toUpperCase()} · ${wrapLabels[cfg.wrap_style].toUpperCase()} · Ø${metrics.hub_diameter_mm.toFixed(0)} mm · ${metrics.hardware_label}`;
-    if (hudRotorSpec) hudRotorSpec.textContent = datumText;
-    if (atelierHudSpec) atelierHudSpec.textContent = datumText;
+    if (hudCpVal) hudCpVal.textContent = metrics.nose_cd.toFixed(2);
+    if (hudPowerVal) hudPowerVal.textContent = `${metrics.est_mass_g.toFixed(0)} g`;
+    if (hudRotorSpec) {
+      hudRotorSpec.textContent = `${profileLabels[cfg.aero_profile]} · ${wrapLabels[cfg.wrap_style]} · Ø${metrics.hub_diameter_mm.toFixed(0)} mm`;
+    }
   }
 
   return cfg;
@@ -2079,8 +2059,8 @@ function buildThreeNoseSubMeshGroup(
 
     let colorHex = sub.color_hex;
     if (isMainNose) {
-      // High-contrast studio titanium-graphite in Atelier Daylight, Aerospace Cobalt in Dark
-      colorHex = activeUiStyle === "atelier" ? 0x263244 : 0x2563eb;
+      // Matte studio titanium-slate in Nordic Light, crisp sky blue in Slate Dark
+      colorHex = activeUiStyle === "atelier" ? 0x334155 : 0x38bdf8;
     }
 
     const mat: THREE.Material = isMainNose
@@ -2462,7 +2442,7 @@ function rebuild3D(design: Design) {
     }
 
     const bladeMaterial = new THREE.MeshPhysicalMaterial({
-      color: useHeatmap ? 0xffffff : activeUiStyle === "atelier" ? 0x2563eb : 0x60a5fa,
+      color: useHeatmap ? 0xffffff : activeUiStyle === "atelier" ? 0x334155 : 0x60a5fa,
       vertexColors: useHeatmap,
       metalness: 0.18,
       roughness: 0.30,
@@ -2487,7 +2467,7 @@ function rebuild3D(design: Design) {
     );
     const lineGeo = new THREE.BufferGeometry().setFromPoints(axisPoints);
     const lineMat = new THREE.LineBasicMaterial({
-      color: activeUiStyle === "atelier" ? 0xe8451e : 0xf59e0b,
+      color: activeUiStyle === "atelier" ? 0x0284c7 : 0x38bdf8,
     });
 
     const holeDia = Math.max(0.5, Number.parseFloat(inputSparHoleDiameter.value) || 5.0);
@@ -2965,11 +2945,14 @@ function updateAeroPanel(design: Design) {
     }
     kpiPeakCp.textContent = `${bundle.peak_cp.toFixed(2)} @λ${bundle.peak_tsr.toFixed(1)}`;
     kpiPower.textContent = `${bundle.design_point.power_w.toFixed(1)} W`;
-    if (atelierHudCp) {
-      atelierHudCp.textContent = bundle.design_point.cp.toFixed(2);
+    if (hudCpVal) {
+      hudCpVal.textContent = bundle.design_point.cp.toFixed(2);
     }
-    if (atelierHudPower) {
-      atelierHudPower.textContent = `${bundle.design_point.power_w.toFixed(0)} W`;
+    if (hudPowerVal) {
+      hudPowerVal.textContent = `${bundle.design_point.power_w.toFixed(0)} W`;
+    }
+    if (miniCpPeak) {
+      miniCpPeak.textContent = `Peak ${bundle.peak_cp.toFixed(2)} @ λ${bundle.peak_tsr.toFixed(1)}`;
     }
     if (
       optStatusEl &&
@@ -3134,6 +3117,9 @@ function updateAeroPanel(design: Design) {
       designTsr: design.rotor.design_tsr,
       theme: activeUiStyle,
     });
+    if (miniCpSvg) {
+      miniCpSvg.innerHTML = cpTsrSvg.innerHTML;
+    }
   } catch (err) {
     aeroSummary.textContent = `Aero error: ${String(err)}`;
   }
@@ -3153,9 +3139,6 @@ function updateStats(
   ms.className = elapsed < 50 ? "ok" : "slow";
   if (hudMeshMs) {
     hudMeshMs.textContent = `${elapsed.toFixed(1)} ms`;
-  }
-  if (atelierHudMs) {
-    atelierHudMs.textContent = `${elapsed.toFixed(1)} ms`;
   }
   document.getElementById("tris")!.textContent = String(data.triangle_count);
   document.getElementById("vol")!.textContent = data.volume_mm3.toFixed(0);
@@ -3358,9 +3341,6 @@ function syncControlsFromDesign(design: Design) {
   if (hudRotorSpec) {
     hudRotorSpec.textContent = `R ${rotor.radius_mm} · L ${bladeLenMm.toFixed(0)} mm · ${rotor.blade_count}B`;
   }
-  if (atelierHudSpec) {
-    atelierHudSpec.textContent = `R ${rotor.radius_mm} · L ${bladeLenMm.toFixed(0)} mm · ${rotor.blade_count}B`;
-  }
   inputRadius.value = String(rotor.radius_mm);
   inputHubRadius.value = String(rotor.hub_radius_mm);
   inputBlades.value = String(rotor.blade_count);
@@ -3487,11 +3467,11 @@ function renderBezierEditor(design: Design) {
   const polyPts = pts.map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`).join(" ");
 
   const isAtelier = activeUiStyle === "atelier";
-  const bezPolyColor = isAtelier ? "#cbd5e1" : "#262c3a";
-  const bezCurveColor = isAtelier ? "#1d4ed8" : "#38bdf8";
-  const bezEndColor = isAtelier ? "#e8451e" : "#f59e0b";
-  const bezMidColor = isAtelier ? "#1d4ed8" : "#38bdf8";
-  const bezStrokeColor = isAtelier ? "#ffffff" : "#07080d";
+  const bezPolyColor = isAtelier ? "#cbd5e1" : "#252e3c";
+  const bezCurveColor = isAtelier ? "#0284c7" : "#38bdf8";
+  const bezEndColor = isAtelier ? "#b45309" : "#fbbf24";
+  const bezMidColor = isAtelier ? "#0284c7" : "#38bdf8";
+  const bezStrokeColor = isAtelier ? "#ffffff" : "#151a22";
 
   const pathD = samples.join(" ");
   const existingPoly = bezierSvg.querySelector<SVGPolylineElement>("polyline[data-bezier-poly]");
@@ -3983,35 +3963,18 @@ function applyWorkbenchUiSnapshotToDom(wb: WorkbenchUiSnapshot) {
   }
 
   if (wb.studio_mode === "gearbox" || wb.view_mode === "gearbox") {
-    setStudioMode("gearbox");
+    setActiveWorkspace("gearbox");
     const wantInspectorOpen = Boolean(wb.gearbox_inspector_open ?? true);
     if (wb.gearbox_selected_gear !== undefined) {
       selectGear(wb.gearbox_selected_gear, wantInspectorOpen);
     }
     if (!wantInspectorOpen) {
-      gearboxInspector?.classList.remove("open");
-      btnToggleGearboxInspector?.classList.remove("active");
-      btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
-      syncDockAccessibilityState();
+      setInspectorCollapsed(true);
     }
   } else if (wb.studio_mode === "nose") {
-    setStudioMode("nose");
+    setActiveWorkspace("nose");
   } else {
-    studioMode = "blade";
-    tabStudioBlade?.classList.add("active");
-    tabStudioBlade?.setAttribute("aria-selected", "true");
-    tabStudioNose?.classList.remove("active");
-    tabStudioNose?.setAttribute("aria-selected", "false");
-    tabStudioGearbox?.classList.remove("active");
-    tabStudioGearbox?.setAttribute("aria-selected", "false");
-    document.body.classList.remove("studio-gearbox-mode");
-    document.body.classList.remove("studio-nose-mode");
-    gearboxInspector?.classList.remove("open");
-    noseconeInspector?.classList.remove("open");
-    btnToggleGearboxInspector?.classList.remove("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
-    btnToggleNoseInspector?.classList.remove("active");
-    btnToggleNoseInspector?.setAttribute("aria-pressed", "false");
+    setActiveWorkspace(lastBladeWorkspace);
     selectGear(null, false);
 
     const r = workingDesign.rotor.radius_mm;
@@ -4028,12 +3991,8 @@ function applyWorkbenchUiSnapshotToDom(wb: WorkbenchUiSnapshot) {
     if (hudRotorSpec) {
       hudRotorSpec.textContent = `R ${r} · L ${l.toFixed(0)} mm · ${workingDesign.rotor.blade_count}B`;
     }
-    if (atelierHudSpec) {
-      atelierHudSpec.textContent = `R ${r} · L ${l.toFixed(0)} mm · ${workingDesign.rotor.blade_count}B`;
-    }
     updateCameraViewportOffset();
     syncDockAccessibilityState();
-    syncTopDockOffset();
   }
 
   wireframeMode = Boolean(wb.wireframe_mode);
@@ -4174,7 +4133,7 @@ function setViewportMode(nextMode: "single" | "rotor" | "gearbox") {
     controls.target.set(30, 0, r * 0.55);
   } else if (viewMode === "rotor") {
     const r = workingDesign.rotor.radius_mm;
-    camera.position.set(r * 0.7, r * 0.55, r * 1.35);
+    camera.position.set(r * 0.78, r * 0.6, r * 1.48);
     controls.target.set(0, 0, 0);
   } else {
     const gm = computeGearboxMetrics(readCurrentGearboxConfig());
@@ -4187,36 +4146,263 @@ function setViewportMode(nextMode: "single" | "rotor" | "gearbox") {
   scheduleAutoSave();
 }
 
-function setStudioMode(mode: "blade" | "nose" | "gearbox") {
-  studioMode = mode;
-  tabStudioBlade?.classList.toggle("active", mode === "blade");
-  tabStudioBlade?.setAttribute("aria-selected", String(mode === "blade"));
-  tabStudioNose?.classList.toggle("active", mode === "nose");
-  tabStudioNose?.setAttribute("aria-selected", String(mode === "nose"));
-  tabStudioGearbox?.classList.toggle("active", mode === "gearbox");
-  tabStudioGearbox?.setAttribute("aria-selected", String(mode === "gearbox"));
+const panelEl = document.getElementById("panel");
+const aeroDockEl = document.getElementById("aero-dock");
+const btnZen3d = document.getElementById("btn-zen-3d") as HTMLButtonElement | null;
+const panelScrollContainer = document.getElementById("panel-scroll-container");
+const aeroScrollContainer = document.getElementById("aero-scroll-container");
+const mobileNavButtons = document.querySelectorAll<HTMLButtonElement>(
+  "#mobile-workspace-nav button[data-mobile-target]",
+);
 
-  if (mode === "gearbox") {
-    document.body.classList.add("studio-gearbox-mode");
-    document.body.classList.remove("studio-nose-mode");
-    noseconeInspector?.classList.remove("open");
-    btnToggleNoseInspector?.classList.remove("active");
-    btnToggleNoseInspector?.setAttribute("aria-pressed", "false");
-    setViewportMode("gearbox");
-    gearboxInspector?.classList.add("open");
-    btnToggleGearboxInspector?.classList.add("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "true");
-    selectGear(1, true);
-  } else if (mode === "nose") {
+function syncDockAccessibilityState() {
+  const isMobileLayout = innerWidth <= 1024;
+  const mobilePane = document.body.getAttribute("data-mobile-pane") || "tools";
+  const hideForMobile = isMobileLayout && mobilePane === "canvas";
+  const inspectorHidden = zen3dMode || inspectorCollapsed || hideForMobile;
+
+  const isPanelActive =
+    activeWorkspace === "setup" || activeWorkspace === "shape" || activeWorkspace === "build";
+  const isAeroActive = activeWorkspace === "analyze";
+  const isNoseActive = activeWorkspace === "nose";
+  const isGearActive = activeWorkspace === "gearbox";
+
+  const panelHidden = !isPanelActive || inspectorHidden;
+  if (panelEl) {
+    panelEl.inert = panelHidden;
+    panelEl.setAttribute("aria-hidden", String(panelHidden));
+  }
+
+  const aeroHidden = !isAeroActive || inspectorHidden;
+  if (aeroDockEl) {
+    aeroDockEl.inert = aeroHidden;
+    aeroDockEl.setAttribute("aria-hidden", String(aeroHidden));
+  }
+
+  const noseHidden = !isNoseActive || inspectorHidden;
+  if (noseconeInspector) {
+    (noseconeInspector as any).inert = noseHidden;
+    noseconeInspector.setAttribute("aria-hidden", String(noseHidden));
+  }
+
+  const gearHidden = !isGearActive || inspectorHidden;
+  if (gearboxInspector) {
+    (gearboxInspector as any).inert = gearHidden;
+    gearboxInspector.setAttribute("aria-hidden", String(gearHidden));
+  }
+}
+
+function bindDockSectionNav(
+  navSelector: string,
+  scrollContainerEl: HTMLElement | null,
+  sectionIds: readonly string[],
+  onActivate?: (targetId: string) => void,
+) {
+  const navButtons = document.querySelectorAll<HTMLButtonElement>(
+    `${navSelector} button[data-scroll-target]`,
+  );
+
+  function activateSectionTab(targetId: string) {
+    if (!targetId) return;
+    for (const id of sectionIds) {
+      const sec = document.getElementById(id);
+      if (!sec) continue;
+      const isActive = id === targetId;
+      sec.classList.toggle("tab-active", isActive);
+      if (isActive) {
+        sec.classList.remove("collapsed");
+        const toggleBtn = sec.querySelector<HTMLButtonElement>("[data-collapse-section]");
+        toggleBtn?.setAttribute("aria-expanded", "true");
+      }
+    }
+    navButtons.forEach((b) => {
+      const isTarget = b.dataset.scrollTarget === targetId;
+      b.classList.toggle("active", isTarget);
+      if (isTarget) {
+        b.setAttribute("aria-current", "true");
+      } else {
+        b.removeAttribute("aria-current");
+      }
+    });
+    if (scrollContainerEl) {
+      scrollContainerEl.scrollTop = 0;
+    }
+    onActivate?.(targetId);
+  }
+
+  navButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.scrollTarget;
+      if (targetId) activateSectionTab(targetId);
+    });
+  });
+
+  if (sectionIds[0]) {
+    activateSectionTab(sectionIds[0]);
+  }
+  return { activateSectionTab };
+}
+
+const SHAPE_SECTION_IDS = new Set([
+  "layer1-distributions",
+  "layer2-planform",
+  "layer2-sections",
+  "layer3-stations",
+]);
+
+const { activateSectionTab: activatePanelSectionTab } = bindDockSectionNav(
+  "#panel-section-nav",
+  panelScrollContainer,
+  [
+    "layer1-rotor",
+    "layer1-distributions",
+    "layer2-planform",
+    "layer2-sections",
+    "layer-fabrication",
+    "layer3-stations",
+  ],
+  (targetId) => {
+    if (SHAPE_SECTION_IDS.has(targetId)) {
+      lastShapeSectionId = targetId;
+    }
+  },
+);
+
+bindDockSectionNav("#aero-section-nav", aeroScrollContainer, [
+  "layer-aero",
+  "layer-aero-aep",
+  "layer-aero-struct",
+  "layer-aero-cloud",
+]);
+
+function setBuildSubTab(tab: "fit" | "fins" | "spar" | "split") {
+  buildSubnavButtons.forEach((btn) => {
+    const active = btn.dataset.buildTab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  buildPanes.forEach((pane) => {
+    pane.classList.toggle("subpane-active", pane.dataset.buildPane === tab);
+  });
+}
+
+function setNoseSubTab(tab: "profile" | "dims") {
+  noseSubnavButtons.forEach((btn) => {
+    const active = btn.dataset.noseTab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  nosePanes.forEach((pane) => {
+    pane.classList.toggle("subpane-active", pane.dataset.nosePane === tab);
+  });
+}
+
+function toggleMiniCpPopover(forceOpen?: boolean) {
+  if (!miniCpPopover) return;
+  const isBladePeekable =
+    activeWorkspace === "setup" || activeWorkspace === "shape" || activeWorkspace === "build";
+  const nextOpen = forceOpen !== undefined ? forceOpen : miniCpPopover.hidden;
+  const finalOpen = isBladePeekable && nextOpen;
+  miniCpPopover.hidden = !finalOpen;
+  canvasTelemetryPill?.setAttribute("aria-expanded", String(finalOpen));
+  if (finalOpen && miniCpSvg && cpTsrSvg) {
+    miniCpSvg.innerHTML = cpTsrSvg.innerHTML;
+  }
+}
+
+function setInspectorCollapsed(collapsed: boolean) {
+  inspectorCollapsed = collapsed;
+  document.body.classList.toggle("inspector-collapsed", collapsed);
+  noseconeInspector?.classList.toggle("open", activeWorkspace === "nose" && !collapsed);
+  gearboxInspector?.classList.toggle("open", activeWorkspace === "gearbox" && !collapsed);
+  btnToggleInspector?.setAttribute("aria-pressed", String(collapsed));
+  btnToggleNoseInspector?.classList.toggle("active", !collapsed);
+  btnToggleNoseInspector?.setAttribute("aria-pressed", String(!collapsed));
+  btnToggleGearboxInspector?.classList.toggle("active", !collapsed);
+  btnToggleGearboxInspector?.setAttribute("aria-pressed", String(!collapsed));
+  updateCameraViewportOffset();
+  syncDockAccessibilityState();
+}
+
+function setZen3dMode(enabled: boolean) {
+  zen3dMode = enabled;
+  document.body.classList.toggle("zen-3d-mode", enabled);
+  btnZen3d?.classList.toggle("active", enabled);
+  btnZen3d?.setAttribute("aria-pressed", String(enabled));
+  if (enabled) {
+    toggleMiniCpPopover(false);
+  }
+  updateCameraViewportOffset();
+  syncDockAccessibilityState();
+}
+
+const WORKSPACE_BREADCRUMBS: Record<WorkspaceKey, string> = {
+  setup: "Blade / Setup",
+  shape: "Blade / Shape",
+  analyze: "Blade / Analyze",
+  build: "Blade / Build",
+  nose: "Nose Cone",
+  gearbox: "Gearbox",
+};
+
+function setActiveWorkspace(ws: WorkspaceKey) {
+  const prevStudioMode = studioMode;
+  activeWorkspace = ws;
+  document.body.setAttribute("data-workspace", ws);
+  if (workspaceBreadcrumb) {
+    workspaceBreadcrumb.textContent = WORKSPACE_BREADCRUMBS[ws];
+  }
+  if (panelWorkspaceTitle) {
+    panelWorkspaceTitle.textContent =
+      ws === "shape" ? "Blade Shape" : ws === "build" ? "Build & Print" : "Rotor Setup";
+  }
+
+  railWorkspaceButtons.forEach((btn) => {
+    const active = btn.dataset.workspace === ws;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+
+  if (hudCpWrap && hudCpWrap.firstChild) {
+    hudCpWrap.firstChild.textContent = ws === "nose" ? "Cd " : ws === "gearbox" ? "G " : "Cp ";
+  }
+  const isBladePeekable = ws === "setup" || ws === "shape" || ws === "build";
+  if (hudPeekIcon) {
+    hudPeekIcon.style.display = isBladePeekable ? "inline-block" : "none";
+  }
+  if (!isBladePeekable) {
+    toggleMiniCpPopover(false);
+  }
+
+  if (ws === "setup" || ws === "shape" || ws === "analyze" || ws === "build") {
+    lastBladeWorkspace = ws;
+    if (prevStudioMode !== "blade") {
+      studioMode = "blade";
+      document.body.classList.remove("studio-gearbox-mode", "studio-nose-mode");
+      selectGear(null, false);
+      setViewportMode("rotor");
+      if (latestBundleB) {
+        if (hudCpVal) hudCpVal.textContent = latestBundleB.design_point.cp.toFixed(2);
+        if (hudPowerVal) hudPowerVal.textContent = `${latestBundleB.design_point.power_w.toFixed(0)} W`;
+      }
+      const r = workingDesign.rotor.radius_mm;
+      const l = Math.max(0, r - workingDesign.rotor.hub_radius_mm);
+      if (hudRotorSpec) {
+        hudRotorSpec.textContent = `R ${r} · L ${l.toFixed(0)} mm · ${workingDesign.rotor.blade_count}B`;
+      }
+    }
+    if (ws === "setup") {
+      activatePanelSectionTab("layer1-rotor");
+    } else if (ws === "shape") {
+      activatePanelSectionTab(lastShapeSectionId);
+    } else if (ws === "build") {
+      activatePanelSectionTab("layer-fabrication");
+    }
+  } else if (ws === "nose") {
+    studioMode = "nose";
     document.body.classList.remove("studio-gearbox-mode");
     document.body.classList.add("studio-nose-mode");
-    gearboxInspector?.classList.remove("open");
-    btnToggleGearboxInspector?.classList.remove("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
     selectGear(null, false);
-    noseconeInspector?.classList.add("open");
-    btnToggleNoseInspector?.classList.add("active");
-    btnToggleNoseInspector?.setAttribute("aria-pressed", "true");
     viewMode = "rotor";
     btnViewSingle.classList.remove("active");
     btnViewSingle.setAttribute("aria-pressed", "false");
@@ -4227,50 +4413,94 @@ function setStudioMode(mode: "blade" | "nose" | "gearbox") {
     frameNoseCamera(activeNoseView);
     rebuild3D(workingDesign);
   } else {
-    document.body.classList.remove("studio-gearbox-mode");
+    studioMode = "gearbox";
+    document.body.classList.add("studio-gearbox-mode");
     document.body.classList.remove("studio-nose-mode");
-    gearboxInspector?.classList.remove("open");
-    btnToggleGearboxInspector?.classList.remove("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
-    noseconeInspector?.classList.remove("open");
-    btnToggleNoseInspector?.classList.remove("active");
-    btnToggleNoseInspector?.setAttribute("aria-pressed", "false");
-    selectGear(null, false);
-    setViewportMode("rotor");
-    const r = workingDesign.rotor.radius_mm;
-    const l = Math.max(0, r - workingDesign.rotor.hub_radius_mm);
-    if (hudRotorSpec) {
-      hudRotorSpec.textContent = `R ${r} · L ${l.toFixed(0)} mm · ${workingDesign.rotor.blade_count}B`;
-    }
-    if (atelierHudSpec) {
-      atelierHudSpec.textContent = `R ${r} · L ${l.toFixed(0)} mm · ${workingDesign.rotor.blade_count}B`;
-    }
+    setViewportMode("gearbox");
+    selectedGearIndex = null;
+    highlightSelectedGearIn3D(null);
+    setGearboxSubTab("calc");
+    updateGearboxHud(null);
   }
-  updateCameraViewportOffset();
-  syncDockAccessibilityState();
-  syncTopDockOffset();
+
+  zen3dMode = false;
+  document.body.classList.remove("zen-3d-mode");
+  btnZen3d?.classList.remove("active");
+  btnZen3d?.setAttribute("aria-pressed", "false");
+  setInspectorCollapsed(false);
+
+  if (innerWidth <= 1024) {
+    document.body.setAttribute("data-mobile-pane", "tools");
+    mobileNavButtons.forEach((b) => {
+      const isTools = b.dataset.mobileTarget === "tools";
+      b.classList.toggle("active", isTools);
+      b.setAttribute("aria-pressed", String(isTools));
+    });
+    syncDockAccessibilityState();
+  }
+
   scheduleAutoSave();
 }
 
-tabStudioBlade?.addEventListener("click", () => setStudioMode("blade"));
-tabStudioNose?.addEventListener("click", () => setStudioMode("nose"));
-tabStudioGearbox?.addEventListener("click", () => setStudioMode("gearbox"));
+function setStudioMode(mode: "blade" | "nose" | "gearbox") {
+  setActiveWorkspace(mode === "blade" ? lastBladeWorkspace : mode);
+}
 
-btnCloseNoseInspector?.addEventListener("click", () => {
-  noseconeInspector?.classList.remove("open");
-  btnToggleNoseInspector?.classList.remove("active");
-  btnToggleNoseInspector?.setAttribute("aria-pressed", "false");
-  updateCameraViewportOffset();
-  syncDockAccessibilityState();
+railWorkspaceButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const ws = btn.dataset.workspace as WorkspaceKey | undefined;
+    if (!ws) return;
+    if (ws === activeWorkspace && inspectorCollapsed) {
+      setInspectorCollapsed(false);
+    } else {
+      setActiveWorkspace(ws);
+    }
+  });
 });
 
-btnToggleNoseInspector?.addEventListener("click", () => {
-  const isOpen = noseconeInspector?.classList.toggle("open");
-  btnToggleNoseInspector.classList.toggle("active", Boolean(isOpen));
-  btnToggleNoseInspector.setAttribute("aria-pressed", String(Boolean(isOpen)));
-  updateCameraViewportOffset();
-  syncDockAccessibilityState();
+buildSubnavButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.buildTab as "fit" | "fins" | "spar" | "split" | undefined;
+    if (tab) setBuildSubTab(tab);
+  });
 });
+
+noseSubnavButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.noseTab as "profile" | "dims" | undefined;
+    if (tab) setNoseSubTab(tab);
+  });
+});
+
+canvasTelemetryPill?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  if (activeWorkspace === "setup" || activeWorkspace === "shape" || activeWorkspace === "build") {
+    toggleMiniCpPopover();
+  } else {
+    toggleMiniCpPopover(false);
+  }
+});
+
+btnCloseMiniCp?.addEventListener("click", () => toggleMiniCpPopover(false));
+btnMiniOpenAnalyze?.addEventListener("click", () => {
+  toggleMiniCpPopover(false);
+  setActiveWorkspace("analyze");
+});
+
+document.addEventListener("click", (ev) => {
+  if (!miniCpPopover || miniCpPopover.hidden) return;
+  const target = ev.target as Node;
+  if (!miniCpPopover.contains(target) && !canvasTelemetryPill?.contains(target)) {
+    toggleMiniCpPopover(false);
+  }
+});
+
+btnToggleInspector?.addEventListener("click", () => {
+  setInspectorCollapsed(!inspectorCollapsed);
+});
+
+btnCloseNoseInspector?.addEventListener("click", () => setInspectorCollapsed(true));
+btnToggleNoseInspector?.addEventListener("click", () => setInspectorCollapsed(!inspectorCollapsed));
 
 noseProfileTabs?.querySelectorAll<HTMLButtonElement>("[data-nose-profile]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -4390,32 +4620,15 @@ btnTbNoseExport?.addEventListener("click", () => exportNoseConeTargetStl("cone")
 btnExportNoseMenu?.addEventListener("click", () => exportNoseConeTargetStl("cone"));
 btnExportNoseCuffStl?.addEventListener("click", () => exportNoseConeTargetStl("cuff"));
 
-btnCloseGearboxInspector?.addEventListener("click", () => {
-  gearboxInspector?.classList.remove("open");
-  btnToggleGearboxInspector?.classList.remove("active");
-  btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
-  syncDockAccessibilityState();
-});
+btnCloseGearboxInspector?.addEventListener("click", () => setInspectorCollapsed(true));
 
-btnToggleGearboxInspector?.addEventListener("click", () => {
-  const isOpen = gearboxInspector?.classList.toggle("open");
-  btnToggleGearboxInspector.classList.toggle("active", Boolean(isOpen));
-  btnToggleGearboxInspector.setAttribute("aria-pressed", String(Boolean(isOpen)));
-  syncDockAccessibilityState();
-});
+btnToggleGearboxInspector?.addEventListener("click", () =>
+  setInspectorCollapsed(!inspectorCollapsed),
+);
 
 btnSelectGearCalc?.addEventListener("click", () => {
-  if (gearboxInspector) {
-    gearboxInspector.classList.add("open");
-    btnToggleGearboxInspector?.classList.add("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "true");
-  }
-  btnSelectGearCalc.classList.add("active");
-  btnSelectGearTrain?.classList.remove("active");
-  btnSelectGearG1?.classList.remove("active");
-  btnSelectGearG2?.classList.remove("active");
-  btnSelectGearG3?.classList.remove("active");
-  gearCalcCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (inspectorCollapsed) setInspectorCollapsed(false);
+  setGearboxSubTab("calc");
 });
 btnSelectGearTrain?.addEventListener("click", () => selectGear(null, true));
 btnSelectGearG1?.addEventListener("click", () => selectGear(1, true));
@@ -4424,17 +4637,12 @@ btnSelectGearG3?.addEventListener("click", () => selectGear(3, true));
 
 btnViewSingle.addEventListener("click", () => setViewportMode("single"));
 btnViewRotor.addEventListener("click", () => setViewportMode("rotor"));
-btnViewGearbox?.addEventListener("click", () => setStudioMode("gearbox"));
-btnGearbox3dView?.addEventListener("click", () => {
-  setStudioMode(studioMode === "gearbox" ? "blade" : "gearbox");
-});
+btnViewGearbox?.addEventListener("click", () => setActiveWorkspace("gearbox"));
 
 btnTbGearLayoutSide?.addEventListener("click", () => {
   activeGearLayoutMode = "side_by_side";
   btnTbGearLayoutSide.classList.add("active");
   btnTbGearLayoutMesh?.classList.remove("active");
-  btnGearLayoutSide?.classList.add("active");
-  btnGearLayoutMesh?.classList.remove("active");
   rebuild3D(workingDesign);
   scheduleAutoSave();
 });
@@ -4443,8 +4651,6 @@ btnTbGearLayoutMesh?.addEventListener("click", () => {
   activeGearLayoutMode = "meshed";
   btnTbGearLayoutMesh.classList.add("active");
   btnTbGearLayoutSide?.classList.remove("active");
-  btnGearLayoutMesh?.classList.add("active");
-  btnGearLayoutSide?.classList.remove("active");
   rebuild3D(workingDesign);
   scheduleAutoSave();
 });
@@ -4456,34 +4662,6 @@ btnTbGearSpin?.addEventListener("click", () => {
 
 btnTbGearExportAll?.addEventListener("click", () => {
   btnExportGearsAll?.click();
-});
-
-btnGearLayoutSide?.addEventListener("click", () => {
-  activeGearLayoutMode = "side_by_side";
-  btnGearLayoutSide.classList.add("active");
-  btnGearLayoutMesh?.classList.remove("active");
-  btnTbGearLayoutSide?.classList.add("active");
-  btnTbGearLayoutMesh?.classList.remove("active");
-  if (viewMode !== "gearbox") {
-    setStudioMode("gearbox");
-  } else {
-    rebuild3D(workingDesign);
-    scheduleAutoSave();
-  }
-});
-
-btnGearLayoutMesh?.addEventListener("click", () => {
-  activeGearLayoutMode = "meshed";
-  btnGearLayoutMesh.classList.add("active");
-  btnGearLayoutSide?.classList.remove("active");
-  btnTbGearLayoutMesh?.classList.add("active");
-  btnTbGearLayoutSide?.classList.remove("active");
-  if (viewMode !== "gearbox") {
-    setStudioMode("gearbox");
-  } else {
-    rebuild3D(workingDesign);
-    scheduleAutoSave();
-  }
 });
 
 function applyGearboxPresetAndRefresh(key: GearboxPresetKey) {
@@ -4914,7 +5092,7 @@ btnOpenGearCalcFromAero?.addEventListener("click", () => {
     latestMaxOutReport?.opt_gear_ratio ||
     Number.parseFloat(inputGenGearRatio?.value || "16.0") ||
     16.0;
-  setStudioMode("gearbox");
+  setActiveWorkspace("gearbox");
   gearCalcState = {
     ...gearCalcState,
     target_ratio: Number(targetG.toFixed(2)),
@@ -4922,7 +5100,7 @@ btnOpenGearCalcFromAero?.addEventListener("click", () => {
   };
   syncGearCalcControlsToDom();
   renderGearCalcResults();
-  btnSelectGearCalc?.click();
+  setGearboxSubTab("calc");
 });
 
 btnGearSolveRatio?.addEventListener("click", () => {
@@ -5709,8 +5887,7 @@ document.addEventListener("click", (ev) => {
   if (exportDropdownMenu?.classList.contains("open")) {
     const t = ev.target as Node;
     const fromExportBtn = t === btnExportMain || Boolean(btnExportMain?.contains(t));
-    const fromWizardNext = t === btnWizardNext || Boolean(btnWizardNext?.contains(t));
-    if (!exportDropdownMenu.contains(t) && !fromExportBtn && !fromWizardNext) {
+    if (!exportDropdownMenu.contains(t) && !fromExportBtn) {
       exportDropdownMenu.classList.remove("open");
       btnExportMain?.setAttribute("aria-expanded", "false");
     }
@@ -5865,10 +6042,22 @@ function toggleProjectsDrawer(forceOpen?: boolean) {
   btnToggleProjects.classList.toggle("active", isOpen);
   btnToggleProjects.setAttribute("aria-expanded", String(isOpen));
   if (isOpen) {
-    document.body.classList.remove("hide-left-dock");
-    if (innerWidth <= 1180) {
-      document.body.setAttribute("data-mobile-pane", "cad");
+    if (inspectorCollapsed) setInspectorCollapsed(false);
+    if (innerWidth <= 1024) {
+      document.body.setAttribute("data-mobile-pane", "tools");
+      mobileNavButtons.forEach((b) => {
+        const isProj = b.dataset.mobileTarget === "projects";
+        b.classList.toggle("active", isProj);
+        b.setAttribute("aria-pressed", String(isProj));
+      });
     }
+  } else if (innerWidth <= 1024) {
+    const curPane = document.body.getAttribute("data-mobile-pane") || "tools";
+    mobileNavButtons.forEach((b) => {
+      const isAct = (b.dataset.mobileTarget || "tools") === curPane;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", String(isAct));
+    });
   }
 }
 
@@ -5890,8 +6079,7 @@ document.addEventListener("click", (ev) => {
     target !== btnToggleProjects &&
     !btnToggleProjects.contains(target) &&
     target !== autosaveBadge &&
-    !btnCloudOpenDrawer?.contains(target) &&
-    !btnCloudSave?.contains(target)
+    !btnCloudOpenDrawer?.contains(target)
   ) {
     toggleProjectsDrawer(false);
   }
@@ -5950,11 +6138,6 @@ btnSaveSlot.addEventListener("click", () => {
   renderSavedSlotsList();
   flushAutoSaveNow("Saved");
   exportStatus.textContent = `Saved slot "${slotName}"`;
-
-  // Also sync to Team Cloud Workspace if blade-server is reachable
-  if (inputCloudDesignName) {
-    inputCloudDesignName.value = slotName;
-  }
 });
 
 slotNameInput.addEventListener("keydown", (ev) => {
@@ -6128,14 +6311,9 @@ sliderGlobalLight.addEventListener("input", () => {
 inputRotorCollectivePitch?.addEventListener("input", () => {
   setCollectivePitch(inputRotorCollectivePitch.valueAsNumber);
 });
-inputTbCollectivePitch?.addEventListener("input", () => {
-  setCollectivePitch(inputTbCollectivePitch.valueAsNumber);
-});
 btnPitchRun?.addEventListener("click", () => setCollectivePitch(0.0));
 btnPitchStart?.addEventListener("click", () => setCollectivePitch(4.0));
 btnPitchFeatherPanel?.addEventListener("click", () => setCollectivePitch(30.0));
-btnPitchFeather?.addEventListener("click", () => setCollectivePitch(30.0));
-btnFlipBlade?.addEventListener("click", () => setBladeFlipped(!bladeFlipped));
 btnFlipBladePanel?.addEventListener("click", () => setBladeFlipped(!bladeFlipped));
 
 // Winglet Listeners
@@ -6700,12 +6878,7 @@ const gistLoadInput = document.getElementById("gist-load-input") as HTMLInputEle
 const btnGistLoad = document.getElementById("btn-gist-load") as HTMLButtonElement | null;
 const gistLoadStatus = document.getElementById("gist-load-status");
 
-// Aero Dock Cloud widgets
-const inputCloudDesignName = document.getElementById("cloud-design-name") as HTMLInputElement | null;
-const btnCloudSave = document.getElementById("btn-cloud-save") as HTMLButtonElement | null;
 const btnCloudOpenDrawer = document.getElementById("btn-cloud-open-drawer") as HTMLButtonElement | null;
-const cloudStatusEl = document.getElementById("cloud-status");
-const cloudDesignsListEl = document.getElementById("cloud-designs-list");
 
 tabDrawerGist?.addEventListener("click", () => {
   tabDrawerGist.classList.add("active");
@@ -6798,7 +6971,6 @@ function renderGistsList(gists: BladeLabGistSummary[]) {
             activeGistName = res.name;
             applyWorkbenchSnapshot(res.snapshot, { commitToHistory: true, badgePrefix: "Gist" });
             if (gistDesignNameInput) gistDesignNameInput.value = res.name;
-            if (inputCloudDesignName) inputCloudDesignName.value = res.name;
             if (gistStatusEl) gistStatusEl.textContent = `Loaded "${res.name}"`;
             loadBtn.textContent = "Loaded!";
             setTimeout(() => {
@@ -6880,65 +7052,6 @@ function renderGistsList(gists: BladeLabGistSummary[]) {
       }
     }
   }
-
-  // Also update right dock cloud list if present
-  if (cloudDesignsListEl) {
-    cloudDesignsListEl.innerHTML = "";
-    if (gists.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "slot-empty";
-      empty.textContent = "No cloud Gists saved yet.";
-      cloudDesignsListEl.appendChild(empty);
-    } else {
-      for (const g of gists) {
-        const itemRow = document.createElement("div");
-        itemRow.className = "bind-row";
-        itemRow.style.margin = "0";
-
-        const label = document.createElement("span");
-        label.style.fontSize = "11px";
-        label.textContent = `${g.name} [${g.is_public ? "Public" : "Secret"}]`;
-
-        const btnLoad = document.createElement("button");
-        btnLoad.type = "button";
-        btnLoad.className = "btn-mini";
-        btnLoad.textContent = "Load";
-        btnLoad.addEventListener("click", async () => {
-          try {
-            btnLoad.textContent = "...";
-            const res = await fetchBladeLabGist(g.id, getStoredGitHubToken());
-            activeGistId = g.id;
-            activeGistName = res.name;
-            applyWorkbenchSnapshot(res.snapshot, { commitToHistory: true, badgePrefix: "Gist" });
-            if (cloudStatusEl) cloudStatusEl.textContent = `Loaded ${res.name}`;
-            btnLoad.textContent = "Load";
-          } catch (err) {
-            alert(`Load failed: ${String(err)}`);
-            btnLoad.textContent = "Load";
-          }
-        });
-
-        const btnShare = document.createElement("button");
-        btnShare.type = "button";
-        btnShare.className = "btn-mini";
-        btnShare.textContent = "Share";
-        btnShare.addEventListener("click", async () => {
-          const url = buildGistShareUrl(g.id);
-          try {
-            await navigator.clipboard.writeText(url);
-            btnShare.textContent = "Copied!";
-            setTimeout(() => { btnShare.textContent = "Share"; }, 1500);
-          } catch {
-            prompt("Share link:", url);
-          }
-        });
-
-        itemRow.append(label, btnLoad, btnShare);
-        cloudDesignsListEl.appendChild(itemRow);
-      }
-    }
-    if (cloudStatusEl) cloudStatusEl.textContent = `GitHub Gists: ${gists.length} saved`;
-  }
 }
 
 async function refreshGistsFromGitHub(token: string) {
@@ -6972,7 +7085,6 @@ async function syncGistAuthState() {
       if (gistDesignNameInput && !gistDesignNameInput.value) {
         gistDesignNameInput.value = `Rotor-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}`;
       }
-      if (cloudStatusEl) cloudStatusEl.textContent = `Connected as @${user.login}`;
       await refreshGistsFromGitHub(token);
     } catch (err) {
       console.warn("GitHub token verification failed:", err);
@@ -6988,7 +7100,6 @@ async function syncGistAuthState() {
         if (gistDesignsListEl) {
           gistDesignsListEl.innerHTML = `<div class="slot-empty" style="color: var(--status-err)">Invalid token or expired. Please re-enter your GitHub token.</div>`;
         }
-        if (cloudStatusEl) cloudStatusEl.textContent = "Not connected to GitHub";
       } else {
         // Preserve PAT on offline / network / rate-limit / 5xx errors
         if (gistAuthRow) gistAuthRow.style.display = "none";
@@ -6999,7 +7110,6 @@ async function syncGistAuthState() {
         if (gistDesignsListEl) {
           gistDesignsListEl.innerHTML = `<div class="slot-empty">Could not reach GitHub (offline or rate-limited). Token preserved — click Refresh to retry.</div>`;
         }
-        if (cloudStatusEl) cloudStatusEl.textContent = "GitHub offline (token preserved)";
       }
     } finally {
       if (btnGistConnect) {
@@ -7017,7 +7127,6 @@ async function syncGistAuthState() {
     if (gistDesignsListEl) {
       gistDesignsListEl.innerHTML = `<div class="slot-empty">Connect your GitHub token to view and save cloud designs</div>`;
     }
-    if (cloudStatusEl) cloudStatusEl.textContent = "Not connected to GitHub";
   }
 }
 
@@ -7085,7 +7194,6 @@ async function handleLoadGistFromInput() {
     activeGistName = gistData.name;
     applyWorkbenchSnapshot(gistData.snapshot, { commitToHistory: true, badgePrefix: "Gist" });
     if (gistDesignNameInput) gistDesignNameInput.value = gistData.name;
-    if (inputCloudDesignName) inputCloudDesignName.value = gistData.name;
     if (gistLoadStatus) {
       gistLoadStatus.textContent = `Loaded "${gistData.name}" successfully!`;
       gistLoadStatus.style.color = "var(--status-ok)";
@@ -7128,7 +7236,6 @@ async function handleSaveCurrentToGist() {
 
   const nameVal =
     gistDesignNameInput?.value.trim() ||
-    inputCloudDesignName?.value.trim() ||
     `Rotor-R${workingDesign.rotor.radius_mm}-B${workingDesign.rotor.blade_count}`;
 
   const isPublic = gistIsPublicCheck?.checked || false;
@@ -7137,10 +7244,6 @@ async function handleSaveCurrentToGist() {
     if (btnSaveGist) {
       btnSaveGist.textContent = "Saving...";
       btnSaveGist.disabled = true;
-    }
-    if (btnCloudSave) {
-      btnCloudSave.textContent = "Saving...";
-      btnCloudSave.disabled = true;
     }
     if (gistStatusEl) gistStatusEl.textContent = "Saving to GitHub Gist...";
 
@@ -7176,29 +7279,17 @@ async function handleSaveCurrentToGist() {
         btnSaveGist.disabled = false;
       }, 1500);
     }
-    if (btnCloudSave) {
-      btnCloudSave.textContent = "Saved!";
-      setTimeout(() => {
-        btnCloudSave.textContent = "Save to Gist";
-        btnCloudSave.disabled = false;
-      }, 1500);
-    }
   } catch (err) {
     alert(`Failed to save Gist: ${String(err)}`);
     if (btnSaveGist) {
       btnSaveGist.textContent = "Save to Gist";
       btnSaveGist.disabled = false;
     }
-    if (btnCloudSave) {
-      btnCloudSave.textContent = "Save to Gist";
-      btnCloudSave.disabled = false;
-    }
     if (gistStatusEl) gistStatusEl.textContent = "Save error";
   }
 }
 
 btnSaveGist?.addEventListener("click", handleSaveCurrentToGist);
-btnCloudSave?.addEventListener("click", handleSaveCurrentToGist);
 
 // Initialize Gists Auth state
 void syncGistAuthState();
@@ -7238,19 +7329,6 @@ btnReset.addEventListener("click", () => {
   applyWorkbenchSnapshot(factorySnapshot, { commitToHistory: true, badgePrefix: "Reset" });
   exportStatus.textContent = "Reset to factory default";
 });
-
-// ---- Responsive Workspace Switcher, Dock Toggles & Section Navigation ----
-const topDockEl = document.getElementById("top-dock");
-const panelEl = document.getElementById("panel");
-const aeroDockEl = document.getElementById("aero-dock");
-const btnToggleLeft = document.getElementById("btn-toggle-left") as HTMLButtonElement | null;
-const btnToggleRight = document.getElementById("btn-toggle-right") as HTMLButtonElement | null;
-const btnZen3d = document.getElementById("btn-zen-3d") as HTMLButtonElement | null;
-const panelScrollContainer = document.getElementById("panel-scroll-container");
-const aeroScrollContainer = document.getElementById("aero-scroll-container");
-const mobileNavButtons = document.querySelectorAll<HTMLButtonElement>(
-  "#mobile-workspace-nav button[data-mobile-target]",
-);
 
 // Interactive SVG Chart Crosshair & Hover Readout (#cp-tsr-svg & #wind-power-svg)
 cpTsrSvg.addEventListener("pointermove", (ev) => {
@@ -7344,320 +7422,9 @@ windPowerSvg.addEventListener("pointerleave", () => {
   }
 });
 
-// Measure #top-dock height dynamically so #aero-dock / #panel never collide when toolbar wraps
-function syncTopDockOffset() {
-  if (!topDockEl) return;
-  const h = Math.max(44, Math.ceil(topDockEl.getBoundingClientRect().height));
-  document.documentElement.style.setProperty("--top-dock-h", `${h}px`);
-}
-if (topDockEl && typeof ResizeObserver !== "undefined") {
-  const ro = new ResizeObserver(() => syncTopDockOffset());
-  ro.observe(topDockEl);
-}
-syncTopDockOffset();
-
-// Synchronize inert & aria-hidden on hidden docks so off-screen inputs never trap keyboard focus (ui-taste Audit §1)
-function syncDockAccessibilityState() {
-  const isMobileLayout = innerWidth <= 1180;
-  const mobilePane = document.body.getAttribute("data-mobile-pane") || "cad";
-
-  if (studioMode === "gearbox") {
-    if (panelEl) {
-      panelEl.inert = true;
-      panelEl.setAttribute("aria-hidden", "true");
-    }
-    if (aeroDockEl) {
-      aeroDockEl.inert = true;
-      aeroDockEl.setAttribute("aria-hidden", "true");
-    }
-    if (atelierWizardHeader) {
-      (atelierWizardHeader as any).inert = true;
-      atelierWizardHeader.setAttribute("aria-hidden", "true");
-    }
-    if (atelierWizardFooter) {
-      (atelierWizardFooter as any).inert = true;
-      atelierWizardFooter.setAttribute("aria-hidden", "true");
-    }
-    if (gearboxInspector) {
-      const open = gearboxInspector.classList.contains("open");
-      (gearboxInspector as any).inert = !open;
-      gearboxInspector.setAttribute("aria-hidden", String(!open));
-    }
-    if (noseconeInspector) {
-      (noseconeInspector as any).inert = true;
-      noseconeInspector.setAttribute("aria-hidden", "true");
-    }
-    return;
-  }
-
-  if (studioMode === "nose") {
-    if (panelEl) {
-      panelEl.inert = true;
-      panelEl.setAttribute("aria-hidden", "true");
-    }
-    if (aeroDockEl) {
-      aeroDockEl.inert = true;
-      aeroDockEl.setAttribute("aria-hidden", "true");
-    }
-    if (atelierWizardHeader) {
-      (atelierWizardHeader as any).inert = true;
-      atelierWizardHeader.setAttribute("aria-hidden", "true");
-    }
-    if (atelierWizardFooter) {
-      (atelierWizardFooter as any).inert = true;
-      atelierWizardFooter.setAttribute("aria-hidden", "true");
-    }
-    if (gearboxInspector) {
-      (gearboxInspector as any).inert = true;
-      gearboxInspector.setAttribute("aria-hidden", "true");
-    }
-    if (noseconeInspector) {
-      const mobileHide = isMobileLayout && mobilePane !== "cad";
-      const open = noseconeInspector.classList.contains("open") && !mobileHide;
-      (noseconeInspector as any).inert = !open;
-      noseconeInspector.setAttribute("aria-hidden", String(!open));
-    }
-    return;
-  }
-
-  if (gearboxInspector) {
-    (gearboxInspector as any).inert = true;
-    gearboxInspector.setAttribute("aria-hidden", "true");
-  }
-  if (noseconeInspector) {
-    (noseconeInspector as any).inert = true;
-    noseconeInspector.setAttribute("aria-hidden", "true");
-  }
-
-  if (activeUiStyle === "atelier") {
-    const sheetHidden = isMobileLayout ? mobilePane === "canvas" : atelierSheetHidden;
-    const isStepAero = atelierStep === 3;
-    if (atelierWizardHeader) {
-      (atelierWizardHeader as any).inert = sheetHidden;
-      atelierWizardHeader.setAttribute("aria-hidden", String(sheetHidden));
-    }
-    if (atelierWizardFooter) {
-      (atelierWizardFooter as any).inert = sheetHidden;
-      atelierWizardFooter.setAttribute("aria-hidden", String(sheetHidden));
-    }
-    if (panelEl) {
-      const hidePanel = sheetHidden || isStepAero;
-      panelEl.inert = hidePanel;
-      panelEl.setAttribute("aria-hidden", String(hidePanel));
-    }
-    if (aeroDockEl) {
-      const hideAero = sheetHidden || !isStepAero;
-      aeroDockEl.inert = hideAero;
-      aeroDockEl.setAttribute("aria-hidden", String(hideAero));
-    }
-    btnZen3d?.classList.toggle("active", atelierSheetHidden);
-    btnZen3d?.setAttribute("aria-pressed", String(atelierSheetHidden));
-    return;
-  }
-
-  if (atelierWizardHeader) {
-    (atelierWizardHeader as any).inert = true;
-    atelierWizardHeader.setAttribute("aria-hidden", "true");
-  }
-  if (atelierWizardFooter) {
-    (atelierWizardFooter as any).inert = true;
-    atelierWizardFooter.setAttribute("aria-hidden", "true");
-  }
-
-  const leftHidden = isMobileLayout
-    ? mobilePane !== "cad"
-    : document.body.classList.contains("hide-left-dock");
-  const rightHidden = isMobileLayout
-    ? mobilePane !== "aero"
-    : document.body.classList.contains("hide-right-dock");
-
-  if (panelEl) {
-    panelEl.inert = leftHidden;
-    panelEl.setAttribute("aria-hidden", String(leftHidden));
-  }
-  if (aeroDockEl) {
-    aeroDockEl.inert = rightHidden;
-    aeroDockEl.setAttribute("aria-hidden", String(rightHidden));
-  }
-
-  btnToggleLeft?.classList.toggle("active", !leftHidden);
-  btnToggleLeft?.setAttribute("aria-pressed", String(!leftHidden));
-  btnToggleRight?.classList.toggle("active", !rightHidden);
-  btnToggleRight?.setAttribute("aria-pressed", String(!rightHidden));
-  const bothHidden =
-    document.body.classList.contains("hide-left-dock") &&
-    document.body.classList.contains("hide-right-dock");
-  btnZen3d?.classList.toggle("active", bothHidden);
-  btnZen3d?.setAttribute("aria-pressed", String(bothHidden));
-}
-
-btnToggleLeft?.addEventListener("click", () => {
-  document.body.classList.toggle("hide-left-dock");
-  syncDockAccessibilityState();
-  syncTopDockOffset();
-});
-
-btnToggleRight?.addEventListener("click", () => {
-  document.body.classList.toggle("hide-right-dock");
-  syncDockAccessibilityState();
-});
-
 btnZen3d?.addEventListener("click", () => {
-  if (activeUiStyle === "atelier") {
-    atelierSheetHidden = !atelierSheetHidden;
-    document.body.classList.toggle("atelier-sheet-hidden", atelierSheetHidden);
-    updateCameraViewportOffset();
-    syncDockAccessibilityState();
-    syncTopDockOffset();
-    return;
-  }
-  const bothHidden =
-    document.body.classList.contains("hide-left-dock") &&
-    document.body.classList.contains("hide-right-dock");
-  if (bothHidden) {
-    document.body.classList.remove("hide-left-dock", "hide-right-dock");
-  } else {
-    document.body.classList.add("hide-left-dock", "hide-right-dock");
-  }
-  syncDockAccessibilityState();
-  syncTopDockOffset();
+  setZen3dMode(!zen3dMode);
 });
-
-// Focused Single-Tab Switcher inside Left CAD Dock and Right Telemetry Dock
-function bindDockSectionNav(
-  navSelector: string,
-  scrollContainerEl: HTMLElement | null,
-  sectionIds: readonly string[],
-  onActivate?: (targetId: string) => void,
-) {
-  const navButtons = document.querySelectorAll<HTMLButtonElement>(
-    `${navSelector} button[data-scroll-target]`,
-  );
-
-  function activateSectionTab(targetId: string) {
-    if (!targetId) return;
-    for (const id of sectionIds) {
-      const sec = document.getElementById(id);
-      if (!sec) continue;
-      const isActive = id === targetId;
-      sec.classList.toggle("tab-active", isActive);
-      if (isActive) {
-        sec.classList.remove("collapsed");
-        const toggleBtn = sec.querySelector<HTMLButtonElement>("[data-collapse-section]");
-        toggleBtn?.setAttribute("aria-expanded", "true");
-      }
-    }
-    navButtons.forEach((b) => {
-      const isTarget = b.dataset.scrollTarget === targetId;
-      b.classList.toggle("active", isTarget);
-      if (isTarget) {
-        b.setAttribute("aria-current", "true");
-      } else {
-        b.removeAttribute("aria-current");
-      }
-    });
-    if (scrollContainerEl) {
-      scrollContainerEl.scrollTop = 0;
-    }
-    onActivate?.(targetId);
-  }
-
-  navButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetId = btn.dataset.scrollTarget;
-      if (targetId) activateSectionTab(targetId);
-    });
-  });
-
-  if (sectionIds[0]) {
-    activateSectionTab(sectionIds[0]);
-  }
-  return { activateSectionTab };
-}
-
-const SHAPE_SECTION_IDS = new Set([
-  "layer1-distributions",
-  "layer2-planform",
-  "layer2-sections",
-  "layer3-stations",
-]);
-
-const { activateSectionTab: activatePanelSectionTab } = bindDockSectionNav(
-  "#panel-section-nav",
-  panelScrollContainer,
-  [
-    "layer1-rotor",
-    "layer1-distributions",
-    "layer2-planform",
-    "layer2-sections",
-    "layer-fabrication",
-    "layer3-stations",
-  ],
-  (targetId) => {
-    if (SHAPE_SECTION_IDS.has(targetId)) {
-      lastShapeSectionId = targetId;
-    }
-  },
-);
-
-bindDockSectionNav("#aero-section-nav", aeroScrollContainer, [
-  "layer-aero",
-  "layer-aero-aep",
-  "layer-aero-struct",
-  "layer-aero-cloud",
-]);
-
-const STEP_TITLE_MAP: Record<1 | 2 | 3 | 4, string> = {
-  1: "01 WIND",
-  2: "02 SHAPE",
-  3: "03 AERO",
-  4: "04 PRINT",
-};
-
-function setAtelierWizardStep(step: 1 | 2 | 3 | 4) {
-  atelierStep = step;
-  document.body.setAttribute("data-atelier-step", String(step));
-  wizardStepButtons.forEach((btn) => {
-    const btnStep = Number(btn.dataset.wizardStep);
-    const active = btnStep === step;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", String(active));
-  });
-  if (atelierStepTitle) {
-    atelierStepTitle.textContent = STEP_TITLE_MAP[step];
-  }
-  if (atelierWizardProgress) {
-    atelierWizardProgress.textContent = `STEP ${step}/4`;
-  }
-  if (btnWizardPrev) {
-    btnWizardPrev.disabled = step === 1;
-  }
-  if (btnWizardNext) {
-    const isLast = step === 4;
-    btnWizardNext.textContent = isLast ? "EXPORT ✓" : "NEXT →";
-    btnWizardNext.classList.toggle("is-export", isLast);
-  }
-
-  if (step === 1) {
-    activatePanelSectionTab("layer1-rotor");
-  } else if (step === 2) {
-    activatePanelSectionTab(lastShapeSectionId);
-  } else if (step === 4) {
-    activatePanelSectionTab("layer-fabrication");
-  }
-
-  const curMobPane = document.body.getAttribute("data-mobile-pane") || "cad";
-  if (curMobPane !== "canvas") {
-    const nextMobPane = step === 3 ? "aero" : "cad";
-    document.body.setAttribute("data-mobile-pane", nextMobPane);
-    mobileNavButtons.forEach((b) => {
-      const isAct = (b.dataset.mobileTarget || "cad") === nextMobPane;
-      b.classList.toggle("active", isAct);
-      b.setAttribute("aria-pressed", String(isAct));
-    });
-  }
-  syncDockAccessibilityState();
-}
 
 function applyUiStyle(
   style: UiStyleMode,
@@ -7680,12 +7447,8 @@ function applyUiStyle(
   }
 
   applySceneTheme(style);
-  if (isAtelier) {
-    setAtelierWizardStep(atelierStep);
-  }
   updateCameraViewportOffset();
   syncDockAccessibilityState();
-  syncTopDockOffset();
 
   if (options.rerender !== false) {
     rebuild3D(workingDesign);
@@ -7695,31 +7458,6 @@ function applyUiStyle(
 
 btnStyleAtelier?.addEventListener("click", () => applyUiStyle("atelier"));
 btnStyleDark?.addEventListener("click", () => applyUiStyle("dark"));
-
-wizardStepButtons.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const nextStep = Number(btn.dataset.wizardStep);
-    if (nextStep >= 1 && nextStep <= 4) {
-      setAtelierWizardStep(nextStep as 1 | 2 | 3 | 4);
-    }
-  });
-});
-
-btnWizardPrev?.addEventListener("click", () => {
-  if (atelierStep > 1) {
-    setAtelierWizardStep((atelierStep - 1) as 1 | 2 | 3 | 4);
-  }
-});
-
-btnWizardNext?.addEventListener("click", (ev) => {
-  if (atelierStep < 4) {
-    setAtelierWizardStep((atelierStep + 1) as 1 | 2 | 3 | 4);
-  } else {
-    ev.stopPropagation();
-    const isOpen = exportDropdownMenu?.classList.toggle("open");
-    btnExportMain?.setAttribute("aria-expanded", String(Boolean(isOpen)));
-  }
-});
 
 // Collapsible section toggle buttons with aria-expanded state
 document.querySelectorAll<HTMLButtonElement>("button[data-collapse-section]").forEach((toggleBtn) => {
@@ -7731,23 +7469,23 @@ document.querySelectorAll<HTMLButtonElement>("button[data-collapse-section]").fo
   });
 });
 
-// Mobile & Tablet Workspace Switcher (<= 1180px)
+// Mobile & Tablet Workspace Switcher (<= 1024px)
 mobileNavButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
-    const targetPane = btn.dataset.mobileTarget || "cad";
+    const targetPane = btn.dataset.mobileTarget || "tools";
+    if (targetPane === "projects") {
+      toggleProjectsDrawer();
+      return;
+    }
+    if (projectsDrawer.classList.contains("open")) {
+      toggleProjectsDrawer(false);
+    }
     document.body.setAttribute("data-mobile-pane", targetPane);
     mobileNavButtons.forEach((b) => {
       const isAct = b === btn;
       b.classList.toggle("active", isAct);
       b.setAttribute("aria-pressed", String(isAct));
     });
-    if (activeUiStyle === "atelier") {
-      if (targetPane === "aero") {
-        setAtelierWizardStep(3);
-      } else if (targetPane === "cad" && atelierStep === 3) {
-        setAtelierWizardStep(1);
-      }
-    }
     syncDockAccessibilityState();
   });
 });
@@ -7770,25 +7508,25 @@ addEventListener("keydown", (event) => {
     event.preventDefault();
     performRedo();
   } else if (!isTyping && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    if (studioMode === "nose" && (event.key === "[" || event.key === "]")) {
-      const isOpen = noseconeInspector?.classList.toggle("open");
-      btnToggleNoseInspector?.classList.toggle("active", Boolean(isOpen));
-      btnToggleNoseInspector?.setAttribute("aria-pressed", String(Boolean(isOpen)));
-      updateCameraViewportOffset();
-      syncDockAccessibilityState();
-    } else if (activeUiStyle === "atelier" && (event.key === "[" || event.key === "]")) {
-      atelierSheetHidden = !atelierSheetHidden;
-      document.body.classList.toggle("atelier-sheet-hidden", atelierSheetHidden);
-      updateCameraViewportOffset();
-      syncDockAccessibilityState();
-      syncTopDockOffset();
-    } else if (event.key === "[") {
-      document.body.classList.toggle("hide-left-dock");
-      syncDockAccessibilityState();
-      syncTopDockOffset();
-    } else if (event.key === "]") {
-      document.body.classList.toggle("hide-right-dock");
-      syncDockAccessibilityState();
+    if (event.key === "[" || event.key === "]") {
+      event.preventDefault();
+      if (zen3dMode) {
+        setZen3dMode(false);
+      }
+      setInspectorCollapsed(!inspectorCollapsed);
+    } else if (event.key === "Escape") {
+      if (gearCalcModal && !gearCalcModal.hidden) {
+        closeGearCalcModal();
+      } else if (miniCpPopover && !miniCpPopover.hidden) {
+        toggleMiniCpPopover(false);
+      } else if (exportDropdownMenu?.classList.contains("open")) {
+        exportDropdownMenu.classList.remove("open");
+        btnExportMain?.setAttribute("aria-expanded", "false");
+      } else if (projectsDrawer.classList.contains("open")) {
+        toggleProjectsDrawer(false);
+      } else if (zen3dMode) {
+        setZen3dMode(false);
+      }
     }
   }
 });
@@ -7904,29 +7642,11 @@ renderer.domElement.addEventListener("pointerup", (ev) => {
   }
 });
 
-addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && gearCalcModal && !gearCalcModal.hidden) {
-    closeGearCalcModal();
-  } else if (event.key === "Escape" && studioMode === "gearbox" && gearboxInspector?.classList.contains("open")) {
-    gearboxInspector.classList.remove("open");
-    btnToggleGearboxInspector?.classList.remove("active");
-    btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
-    syncDockAccessibilityState();
-  } else if (event.key === "Escape" && studioMode === "nose" && noseconeInspector?.classList.contains("open")) {
-    noseconeInspector.classList.remove("open");
-    btnToggleNoseInspector?.classList.remove("active");
-    btnToggleNoseInspector?.setAttribute("aria-pressed", "false");
-    updateCameraViewportOffset();
-    syncDockAccessibilityState();
-  }
-});
-
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   updateCameraViewportOffset();
   renderer.setSize(innerWidth, innerHeight);
-  syncTopDockOffset();
   syncDockAccessibilityState();
 });
 
@@ -7935,6 +7655,7 @@ addEventListener("beforeunload", () => {
 });
 
 applyUiStyle(activeUiStyle, { persist: false, rerender: false });
+setActiveWorkspace("setup");
 
 // ---- Startup Restore (Auto-Save, Saved Slots & ?gist= URL param) ----
 savedSlots = loadSavedSlotsFromStorage();
@@ -7987,7 +7708,6 @@ if (gistParam) {
         autosaveBadge.textContent = `Gist: ${gistData.name}`;
         autosaveBadge.title = `Loaded from GitHub Gist ${cleanGistId}`;
         if (gistDesignNameInput) gistDesignNameInput.value = gistData.name;
-        if (inputCloudDesignName) inputCloudDesignName.value = gistData.name;
         console.log(`Loaded design from GitHub Gist ${gistParam} (${gistData.name})`);
       })
       .catch((err) => {

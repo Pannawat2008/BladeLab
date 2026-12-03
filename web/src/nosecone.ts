@@ -2032,15 +2032,15 @@ export function drawNoseConeBlueprint2D(
 
   const isLight = themeMode === "atelier";
   const cTheme = {
-    fg: isLight ? "#18181b" : "#f1f5f9",
-    muted: isLight ? "#475569" : "#94a3b8",
-    card: isLight ? "#ffffff" : "#0b0e15",
-    border: isLight ? "#cbd5e1" : "rgba(255,255,255,0.12)",
-    primary: isLight ? "#1d4ed8" : "#22d3ee",
-    warn: isLight ? "#e8451e" : "#fbbf24",
-    ok: isLight ? "#047857" : "#34d399",
-    hubFill: isLight ? "rgba(100,116,139,0.20)" : "rgba(148,163,184,0.20)",
-    hubStroke: isLight ? "#475569" : "#94a3b8",
+    fg: isLight ? "#111827" : "#f1f5f9",
+    muted: isLight ? "#5a6577" : "#818fa3",
+    card: isLight ? "#ffffff" : "#151a22",
+    border: isLight ? "#dde2ea" : "#252e3c",
+    primary: isLight ? "#0284c7" : "#38bdf8",
+    warn: isLight ? "#b45309" : "#fbbf24",
+    ok: isLight ? "#059669" : "#34d399",
+    hubFill: isLight ? "rgba(90,101,119,0.16)" : "rgba(129,143,163,0.20)",
+    hubStroke: isLight ? "#5a6577" : "#818fa3",
   };
 
   const effHubDia = cfg.hub_fit_mode === "kidwind4_lockrev4" ? cfg.hub_diameter_mm : bladeCtx.hub_diameter_mm;
@@ -2088,7 +2088,7 @@ export function drawNoseConeBlueprint2D(
     const tNose = clamp((xPos - coneNoseX) / Math.max(1, cfg.cone_length_mm * s), 0, 1);
     return evalNoseProfileRadius(cfg.aero_profile, tNose, effHubR + cfg.wall_thickness_mm, 0, bladeCtx.root_chord_mm, effPitchDeg) * s;
   };
-  ctx.fillStyle = isLight ? "rgba(29,78,216,0.16)" : "rgba(34,211,238,0.16)";
+  ctx.fillStyle = isLight ? "rgba(2,132,199,0.15)" : "rgba(56,189,248,0.16)";
   ctx.strokeStyle = cTheme.primary;
   ctx.lineWidth = 1.6;
   ctx.beginPath();
@@ -2105,7 +2105,7 @@ export function drawNoseConeBlueprint2D(
   const bx = z0X + 10 * s;
   const bladeStartY = cy - hubR - bladePullY;
   const bladeTopY = Math.max(18, bladeStartY - 26 * s);
-  ctx.fillStyle = isLight ? "rgba(29,78,216,0.25)" : "rgba(34,211,238,0.28)";
+  ctx.fillStyle = isLight ? "rgba(2,132,199,0.24)" : "rgba(56,189,248,0.26)";
   ctx.strokeStyle = cTheme.primary;
   ctx.fillRect(bx - 5 * s, bladeTopY, 10 * s, bladeStartY - bladeTopY);
   ctx.strokeRect(bx - 5 * s, bladeTopY, 10 * s, bladeStartY - bladeTopY);
@@ -2155,7 +2155,7 @@ export function drawNoseConeBlueprint2D(
 
   const skirtL = rcx - 10 * rs * 1.4;
   const skirtR = rcx + 10 * rs * 1.4;
-  ctx.fillStyle = isLight ? "rgba(29,78,216,0.08)" : "rgba(34,211,238,0.08)";
+  ctx.fillStyle = isLight ? "rgba(2,132,199,0.08)" : "rgba(56,189,248,0.08)";
   ctx.fillRect(skirtL, 24, skirtR - skirtL, h - 42);
 
   const chordPx = 18 * rs;
@@ -2207,7 +2207,7 @@ export function drawNoseConeBlueprint2D(
   }
 
   const af = nacaContourParts2D(chordPx, pitchRad, rcx, rcy, 0).all;
-  ctx.fillStyle = isLight ? "rgba(29,78,216,0.26)" : "rgba(34,211,238,0.28)";
+  ctx.fillStyle = isLight ? "rgba(2,132,199,0.24)" : "rgba(56,189,248,0.26)";
   ctx.strokeStyle = cTheme.primary;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -2224,7 +2224,7 @@ export function drawNoseConeBlueprint2D(
     const tePt = af[0]!;
     const midLow = af[Math.floor(af.length * 0.72)]!;
     const rootTipX = skirtR + spanVis;
-    ctx.fillStyle = isLight ? "rgba(232,69,30,0.20)" : "rgba(251,191,36,0.22)";
+    ctx.fillStyle = isLight ? "rgba(180,83,9,0.18)" : "rgba(251,191,36,0.22)";
     ctx.strokeStyle = cTheme.warn;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
