@@ -62,6 +62,11 @@ import {
   KIDWIND_OFFICIAL_RULES,
   optimizeGeneratorAndGearbox,
   defaultGearboxConfig,
+  defaultGearCalcQuery,
+  evaluateGearStage,
+  solveTwoStageGearSystems,
+  applyGearCandidateToConfig,
+  matchesGearCandidateConfig,
   getGearboxPreset,
   computeGearboxMetrics,
   solveGearTeethForTargetRatio,
@@ -3151,5 +3156,238 @@ test("Combined Blade + Interlocking Joint + Vertical Support Fins STL, 3MF, and 
     );
     assert.ok(smoothStep.includes("B_SPLINE_SURFACE_WITH_KNOTS"));
     assert.equal((smoothStep.match(/MANIFOLD_SOLID_BREP/g) || []).length, 1);
+  }
+});
+
+test("2-Stage Gear Ratio Calculator & ISO 21771 Profile Shift Engine (T-105)", async () => {
+  // 1. Exact ISO 21771 profile-shift math for m=1.25, z=12:60 at 45.4 mm
+  const stZero = evaluateGearStage({
+    z_wheel: 60,
+    z_pinion: 12,
+    module_mm: 1.25,
+    pressure_angle_deg: 20.0,
+    a_work_mm: 45.4,
+    shift_mode: "profile_zero",
+  });
+  assert.ok(stZero, "12:60 zero-backlash stage must be feasible");
+  assert.ok(Math.abs(stZero.x_sum - 0.33042) < 1e-3, `expected x_sum ~0.3304, got ${stZero.x_sum}`);
+  assert.ok(stZero.backlash_jt_mm < 1e-5, `expected ~0 backlash, got ${stZero.backlash_jt_mm}`);
+  assert.ok(stZero.contact_ratio > 1.4, `expected shifted CR > 1.4, got ${stZero.contact_ratio}`);
+  assert.equal(stZero.has_undercut, false, "12T shifted pinion must be undercut-free");
+
+  const stFdm = evaluateGearStage({
+    z_wheel: 60,
+    z_pinion: 12,
+    module_mm: 1.25,
+    pressure_angle_deg: 20.0,
+    a_work_mm: 45.4,
+    shift_mode: "profile_fdm",
+    fdm_target_backlash_mm: 0.12,
+  });
+  assert.ok(stFdm, "12:60 FDM stage must be feasible");
+  assert.ok(Math.abs(stFdm.x_sum - 0.1997) < 1e-3, `expected x_sum ~0.1997, got ${stFdm.x_sum}`);
+  assert.ok(Math.abs(stFdm.backlash_jt_mm - 0.12) < 1e-3, `expected 0.12 mm backlash, got ${stFdm.backlash_jt_mm}`);
+  assert.equal(stFdm.has_undercut, false, "12T FDM shifted pinion must remain undercut-free");
+
+  // 2. Fixed center distance + gap (45.0 + 0.4 mm) targeting 16:1, 17:1, 18:1, 9:1, 25:1
+  const q16 = solveTwoStageGearSystems({ ...defaultGearCalcQuery(), target_ratio: 16.0 });
+  assert.equal(q16.nominal_z_sum, 72);
+  assert.ok(q16.candidates.length >= 2);
+  assert.equal(q16.candidates[0].id, "56:16-59:13", `expected strongest pinion 56:16 on Stage 1, got ${q16.candidates[0].id}`);
+  assert.ok(Math.abs(q16.candidates[0].total_ratio - 15.8846) < 1e-3);
+
+  const q17 = solveTwoStageGearSystems({ ...defaultGearCalcQuery(), target_ratio: 17.0 });
+  assert.equal(q17.candidates[0].id, "58:14-58:14");
+  assert.equal(q17.candidates[0].is_symmetric, true);
+  assert.ok(Math.abs(q17.candidates[0].total_ratio - 17.1633) < 1e-3);
+
+  const q18 = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    target_ratio: 18.0,
+    min_pinion_teeth: 11,
+  });
+  assert.equal(q18.candidates[0].id, "55:17-61:11");
+  assert.ok(Math.abs(q18.candidates[0].total_ratio - 17.9412) < 1e-3);
+
+  const q9 = solveTwoStageGearSystems({ ...defaultGearCalcQuery(), target_ratio: 9.0 });
+  assert.equal(q9.candidates[0].id, "54:18-54:18");
+  assert.ok(Math.abs(q9.candidates[0].total_ratio - 9.0) < 1e-6);
+
+  const q25 = solveTwoStageGearSystems({ ...defaultGearCalcQuery(), target_ratio: 25.0 });
+  assert.equal(q25.candidates[0].id, "60:12-60:12");
+  assert.ok(Math.abs(q25.candidates[0].total_ratio - 25.0) < 1e-6);
+
+  // 3. ±1 tooth-sum profile shifting (71, 72, 73 on exact 45.4 mm shafts)
+  const q16Pm1 = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    target_ratio: 16.0,
+    allow_z_sum_pm1: true,
+    tolerance_pct: 1.0,
+  });
+  assert.deepEqual(q16Pm1.searched_z_sums, [71, 72, 73]);
+  assert.ok(
+    q16Pm1.candidates.some((c) => Math.abs(c.total_ratio - 16.0143) < 1e-3),
+    "±1 sum should find 16.0143:1 (15:57 x 14:59)",
+  );
+
+  // 4. Filters, Swap S1/S2, Show All, Free mode, and all 4 Sort Orders
+  const qSwap = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    target_ratio: 16.0,
+    swap_stages: true,
+  });
+  assert.equal(qSwap.candidates[0].id, "59:13-56:16");
+
+  const qAll = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    show_all: true,
+    min_pinion_teeth: 17,
+    no_undercut_only: true,
+    max_results: 500,
+  });
+  // C(20,2) + 20 = 210 unique combinations for z in [17..36]
+  assert.equal(qAll.total_matches, 210);
+
+  const qSym = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    show_all: true,
+    symmetric_only: true,
+    min_pinion_teeth: 17,
+  });
+  assert.equal(qSym.total_matches, 20);
+  assert.ok(qSym.candidates.every((c) => c.is_symmetric));
+
+  const qHunt = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    show_all: true,
+    hunting_only: true,
+    min_pinion_teeth: 12,
+  });
+  assert.ok(qHunt.candidates.length > 0 && qHunt.candidates.every((c) => c.is_hunting_both));
+
+  const qFree = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    target_ratio: 16.0,
+    center_mode: "free",
+    tolerance_pct: 0.5,
+  });
+  assert.ok(qFree.candidates.some((c) => Math.abs(c.total_ratio - 16.0) < 1e-6));
+
+  for (const sort_by of ["error", "pinion", "contact", "symmetric"]) {
+    const qSorted = solveTwoStageGearSystems({
+      ...defaultGearCalcQuery(),
+      target_ratio: 16.0,
+      tolerance_pct: 10.0,
+      sort_by,
+    });
+    assert.ok(qSorted.candidates.length > 3, `sort ${sort_by} must return candidates`);
+  }
+
+  // 5. Apply candidate -> exact 45.40 mm center distances, watertight 3D & STL (both un-engraved and engraved)
+  await initNoseConeKernel();
+  const baseCfg = defaultGearboxConfig();
+  const candMixed = q16Pm1.candidates[0]; // 15:57 (72) + 14:59 (73)
+  const candSym = q17.candidates[0]; // 14:58 (72) x 14:58 (72)
+  const candUnshifted = solveTwoStageGearSystems({
+    ...defaultGearCalcQuery(),
+    target_ratio: 16.0,
+    shift_mode: "unshifted_gap",
+  }).candidates[0];
+
+  const verifyWatertightStl = (cfg, label) => {
+    const bundle = buildGearboxMeshes(cfg);
+    assert.equal(bundle.submeshes.length, 7, `${label}: expected 7 submeshes`);
+    for (const sub of bundle.submeshes) {
+      const edgeCounts = new Map();
+      const directed = new Set();
+      let vol6 = 0;
+      for (let i = 0; i < sub.indices.length; i += 3) {
+        const a = sub.indices[i], b = sub.indices[i + 1], c = sub.indices[i + 2];
+        const ax = sub.positions[a * 3], ay = sub.positions[a * 3 + 1], az = sub.positions[a * 3 + 2];
+        const bx = sub.positions[b * 3], by = sub.positions[b * 3 + 1], bz = sub.positions[b * 3 + 2];
+        const cx = sub.positions[c * 3], cy = sub.positions[c * 3 + 1], cz = sub.positions[c * 3 + 2];
+        vol6 +=
+          ax * (by * cz - bz * cy) -
+          ay * (bx * cz - bz * cx) +
+          az * (bx * cy - by * cx);
+        for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+          const dk = `${u},${v}`;
+          assert.ok(!directed.has(dk), `${label}/${sub.id}: inconsistent winding on ${dk}`);
+          directed.add(dk);
+          const ek = u < v ? `${u},${v}` : `${v},${u}`;
+          edgeCounts.set(ek, (edgeCounts.get(ek) ?? 0) + 1);
+        }
+      }
+      let boundary = 0;
+      for (const cnt of edgeCounts.values()) {
+        if (cnt !== 2) boundary++;
+      }
+      assert.equal(boundary, 0, `${label}/${sub.id}: expected 0 boundary/non-manifold edges, got ${boundary}`);
+      assert.ok(vol6 > 0, `${label}/${sub.id}: expected positive volume`);
+    }
+    const stl = exportGearStlBytes(cfg, "all");
+    const dv = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
+    const triCount = dv.getUint32(80, true);
+    assert.equal(stl.byteLength, 84 + triCount * 50);
+  };
+
+  const appliedMixed = applyGearCandidateToConfig(baseCfg, candMixed, "profile_fdm", 0.4);
+  assert.equal(matchesGearCandidateConfig(appliedMixed, candMixed), true);
+  const mixedMetrics = computeGearboxMetrics(appliedMixed);
+  assert.equal(mixedMetrics.center_distance_12_mm, 45.4, "Mixed Stage 1 must sit at 45.40 mm");
+  assert.equal(mixedMetrics.center_distance_23_mm, 45.4, "Mixed Stage 2 must sit at 45.40 mm");
+  verifyWatertightStl({ ...appliedMixed, engrave_mode: "off" }, "mixed_72_73_clean");
+  verifyWatertightStl({ ...appliedMixed, engrave_mode: "engrave" }, "mixed_72_73_engraved");
+
+  const appliedSymZero = applyGearCandidateToConfig(baseCfg, candSym, "profile_zero", 0.4);
+  assert.equal(computeGearboxMetrics(appliedSymZero).center_distance_12_mm, 45.4);
+  verifyWatertightStl(appliedSymZero, "sym_14_58_zero_engraved");
+
+  const appliedUnshifted = applyGearCandidateToConfig(baseCfg, candUnshifted, "unshifted_gap", 0.4);
+  assert.equal(computeGearboxMetrics(appliedUnshifted).center_distance_12_mm, 45.4);
+  verifyWatertightStl(appliedUnshifted, "unshifted_gap_engraved");
+
+  // 6. WorkbenchSnapshot round-trip persistence + HTML DOM ID checks
+  const snap = createWorkbenchSnapshot(
+    initialDesign,
+    {},
+    {
+      studio_mode: "gearbox",
+      gearbox: appliedMixed,
+      gear_calc: { ...defaultGearCalcQuery(), target_ratio: 17.0, allow_z_sum_pm1: true },
+    },
+  );
+  const parsed = parseLoadedProjectJson(JSON.stringify(snap));
+  assert.equal(parsed.workbench.gear_calc.target_ratio, 17.0);
+  assert.equal(parsed.workbench.gear_calc.allow_z_sum_pm1, true);
+  assert.equal(parsed.workbench.gearbox.g1_teeth, appliedMixed.g1_teeth);
+  assert.equal(parsed.workbench.gearbox.g1_profile_shift, appliedMixed.g1_profile_shift);
+
+  const html = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
+  for (const id of [
+    "btn-open-gear-calc-from-aero",
+    "btn-select-gear-calc",
+    "gear-calc-card",
+    "gear-calc-target",
+    "gear-calc-center",
+    "gear-calc-gap",
+    "gear-calc-tol",
+    "gear-calc-min-pinion",
+    "gear-calc-center-mode",
+    "gear-calc-shift-mode",
+    "btn-calc-filter-sym",
+    "btn-calc-filter-z17",
+    "btn-calc-filter-pm1",
+    "btn-calc-filter-hunt",
+    "btn-calc-swap-stages",
+    "gear-calc-sort",
+    "gear-calc-auto-sync-aero",
+    "gear-calc-list",
+    "btn-gear-calc-expand",
+    "gear-calc-modal",
+    "gear-calc-modal-table",
+    "gear-calc-modal-tbody",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing calculator DOM id="${id}"`);
   }
 });

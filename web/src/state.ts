@@ -30,6 +30,8 @@ export {
   type GearEngraveMode,
   type GearEngraveSpec,
 };
+import { defaultGearCalcQuery, type GearCalcQuery } from "./gear-calc.ts";
+export * from "./gear-calc.ts";
 
 
 export const RATIO_EPS = 1e-9;
@@ -2093,6 +2095,7 @@ export interface WorkbenchUiSnapshot {
   gen_r_load: number;
   exp_data_log: string;
   gearbox?: GearboxConfig;
+  gear_calc?: Partial<GearCalcQuery>;
   nosecone?: NoseConeConfig;
   studio_mode?: "blade" | "nose" | "gearbox";
   gearbox_selected_gear?: 1 | 2 | 3 | null;
@@ -2188,6 +2191,7 @@ export function defaultWorkbenchUiSnapshot(): WorkbenchUiSnapshot {
     gen_r_load: 12.0,
     exp_data_log: "",
     gearbox: defaultGearboxConfig(),
+    gear_calc: defaultGearCalcQuery(),
     nosecone: defaultNoseConeConfig(),
     studio_mode: "blade",
     gearbox_selected_gear: null,
@@ -2243,6 +2247,12 @@ export function createWorkbenchSnapshot(
     gearbox: {
       ...defWb.gearbox!,
       ...(workbench.gearbox && typeof workbench.gearbox === "object" ? workbench.gearbox : {}),
+    },
+    gear_calc: {
+      ...defWb.gear_calc!,
+      ...(workbench.gear_calc && typeof workbench.gear_calc === "object"
+        ? workbench.gear_calc
+        : {}),
     },
     nosecone: {
       ...defWb.nosecone!,
@@ -4737,6 +4747,17 @@ export interface GearboxConfig {
   engrave_depth_mm?: number; // Engraving / emboss relief depth in mm (default 0.6)
   engrave_font_size_mm?: number; // Target character height in mm (auto-clamped to web width)
   engrave_label_style?: GearEngraveLabelStyle; // "teeth_t" (60T), "number" (60), or "teeth_module" (60T M1.25)
+
+  // ISO 21771 Profile Shift & Working Center-Distance Gap (from 2-Stage Gear Calculator)
+  center_distance_gap_mm?: number;
+  stage1_center_offset_mm?: number;
+  stage2_center_offset_mm?: number;
+  g1_profile_shift?: number;
+  g2_pinion_profile_shift?: number;
+  g2_wheel_profile_shift?: number;
+  g3_profile_shift?: number;
+  stage1_tip_shortening_k?: number;
+  stage2_tip_shortening_k?: number;
 }
 
 export interface GearboxMetrics {
@@ -4925,14 +4946,27 @@ export function computeGearboxMetrics(cfg: GearboxConfig): GearboxMetrics {
   const z2p = Math.max(8, Math.round(cfg.g2_pinion_teeth || 12));
   const z3 = Math.max(8, Math.round(cfg.g3_teeth || 12));
 
+  const s1Shift = cfg.g1_profile_shift ?? 0;
+  const s2pShift = cfg.g2_pinion_profile_shift ?? 0;
+  const s2wShift = cfg.g2_wheel_profile_shift ?? 0;
+  const s3Shift = cfg.g3_profile_shift ?? 0;
+  const k1 = cfg.stage1_tip_shortening_k ?? 0;
+  const k2 = cfg.stage2_tip_shortening_k ?? 0;
+
+  const outerDia = (d: number, x: number, k: number) =>
+    Math.abs(x) < 1e-9 && Math.abs(k) < 1e-9 ? d + 2 * m : d + 2 * m * (1 + x - k);
+
   const d1 = m * z1;
-  const da1 = d1 + 2 * m;
+  const da1 = outerDia(d1, s1Shift, k1);
   const d2w = m * z2w;
-  const da2w = d2w + 2 * m;
+  const da2w = outerDia(d2w, s2wShift, k2);
   const d2p = m * z2p;
-  const da2p = d2p + 2 * m;
+  const da2p = outerDia(d2p, s2pShift, k1);
   const d3 = m * z3;
-  const da3 = d3 + 2 * m;
+  const da3 = outerDia(d3, s3Shift, cfg.stage_mode === "direct_1stage" ? k1 : k2);
+
+  const s1Offset = cfg.stage1_center_offset_mm ?? cfg.center_distance_gap_mm ?? 0;
+  const s2Offset = cfg.stage2_center_offset_mm ?? cfg.center_distance_gap_mm ?? 0;
 
   let stage1 = 1.0;
   let stage2 = 1.0;
@@ -4943,7 +4977,7 @@ export function computeGearboxMetrics(cfg: GearboxConfig): GearboxMetrics {
   if (cfg.stage_mode === "direct_1stage") {
     stage1 = z1 / z3;
     stage2 = 1.0;
-    a12 = 0.5 * (d1 + d3);
+    a12 = 0.5 * (d1 + d3) + s1Offset;
     a23 = 0;
     effPct = 96.5;
   } else if (cfg.stage_mode === "compound_2stage") {
@@ -4951,15 +4985,15 @@ export function computeGearboxMetrics(cfg: GearboxConfig): GearboxMetrics {
     // Stage 2: Compound Wheel (z2w) drives Generator Pinion (z3)
     stage1 = z1 / z2p;
     stage2 = z2w / z3;
-    a12 = 0.5 * (d1 + d2p);
-    a23 = 0.5 * (d2w + d3);
+    a12 = 0.5 * (d1 + d2p) + s1Offset;
+    a23 = 0.5 * (d2w + d3) + s2Offset;
     effPct = 93.5;
   } else {
     // "idler_reference": Gear 1 (z1) meshes with Purple Wheel (z2w) which drives Generator Pinion (z3)
     stage1 = z1 / z2w;
     stage2 = z2w / z3;
-    a12 = 0.5 * (d1 + d2w);
-    a23 = 0.5 * (d2w + d3);
+    a12 = 0.5 * (d1 + d2w) + s1Offset;
+    a23 = 0.5 * (d2w + d3) + s2Offset;
     effPct = 94.5;
   }
 
@@ -5080,24 +5114,43 @@ function sampleInvoluteRadiusRing(
   pressureAngleDeg: number,
   backlashMm: number,
   samplesPerTooth: number,
+  profileShift: number = 0,
+  tipShorteningK: number = 0,
 ): { angles: Float64Array; radii: Float64Array } {
   const z = Math.max(8, Math.round(teeth));
   const m = Math.max(0.4, moduleMm);
   const alpha0 = ((pressureAngleDeg || 20) * Math.PI) / 180;
   const rp = 0.5 * m * z;
   const rb = rp * Math.cos(alpha0);
-  const ra = rp + 1.0 * m;
-  const rf = Math.max(0.35 * rp, rp - 1.2 * m);
+  const shifted = Math.abs(profileShift) > 1e-9 || Math.abs(tipShorteningK) > 1e-9;
+  const ra = shifted
+    ? rp + m * (1.0 + profileShift - tipShorteningK)
+    : rp + 1.0 * m;
+  const rf = shifted
+    ? Math.max(0.35 * rp, rp - m * (1.25 - profileShift))
+    : Math.max(0.35 * rp, rp - 1.2 * m);
 
   const pitchAngle = (2 * Math.PI) / z;
   const backlashAngle = Math.min(0.18 * pitchAngle, Math.max(0, backlashMm) / Math.max(1, rp));
-  const halfPitchToothAngle = Math.PI / (2 * z) - 0.5 * backlashAngle;
+  const halfPitchToothAngle = shifted
+    ? Math.max(
+        0.12 * (pitchAngle / 2),
+        Math.min(
+          0.85 * (pitchAngle / 2),
+          Math.PI / (2 * z) + (2 * profileShift * Math.tan(alpha0)) / z - 0.5 * backlashAngle,
+        ),
+      )
+    : Math.PI / (2 * z) - 0.5 * backlashAngle;
   const psiBase = halfPitchToothAngle + involute(alpha0);
 
   // Tip half-angle
   const alphaTip = rb < ra ? Math.acos(rb / ra) : 0;
-  const psiTip = Math.max(0.08 * (pitchAngle / 2), psiBase - involute(alphaTip));
-  const psiRoot = Math.min(0.36 * pitchAngle, Math.max(psiTip * 1.65, psiBase * 1.08));
+  const psiTip = shifted
+    ? Math.max(0.04 * (pitchAngle / 2), psiBase - involute(alphaTip))
+    : Math.max(0.08 * (pitchAngle / 2), psiBase - involute(alphaTip));
+  const psiRoot = shifted
+    ? Math.min(0.42 * pitchAngle, Math.max(psiTip * 1.45, psiBase * 1.08))
+    : Math.min(0.36 * pitchAngle, Math.max(psiTip * 1.65, psiBase * 1.08));
 
   const nTotal = z * samplesPerTooth;
   const angles = new Float64Array(nTotal);
@@ -5449,19 +5502,28 @@ function buildToothedWheelMesh(opts: {
   rimWallMm?: number;
   hubOuterRadiusMm: number;
   zOffsetMm: number;
+  profileShift?: number;
+  tipShorteningK?: number;
 }): MeshBuilder {
   const mb = new MeshBuilder();
   const samplesPerTooth = 8;
+  const shiftX = opts.profileShift ?? 0;
+  const shiftK = opts.tipShorteningK ?? 0;
   const { angles, radii: toothRadii } = sampleInvoluteRadiusRing(
     opts.teeth,
     opts.moduleMm,
     opts.pressureAngleDeg,
     opts.backlashMm,
     samplesPerTooth,
+    shiftX,
+    shiftK,
   );
   const n = angles.length;
   const rp = 0.5 * opts.moduleMm * opts.teeth;
-  const rf = Math.max(0.35 * rp, rp - 1.2 * opts.moduleMm);
+  const shifted = Math.abs(shiftX) > 1e-9 || Math.abs(shiftK) > 1e-9;
+  const rf = shifted
+    ? Math.max(0.35 * rp, rp - opts.moduleMm * (1.25 - shiftX))
+    : Math.max(0.35 * rp, rp - 1.2 * opts.moduleMm);
   const rimWall = Math.max(1.2, opts.rimWallMm ?? 2.8 * opts.moduleMm);
   const rimInnerR = Math.max(opts.hubOuterRadiusMm + 2.0, rf - rimWall);
   const cutoutStyle: GearboxCutoutStyle = opts.cutoutStyle ?? "spokes";
@@ -5772,13 +5834,22 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
   const r2w = 0.5 * metrics.g2_wheel_pitch_dia_mm;
   const r2p = 0.5 * metrics.g2_pinion_pitch_dia_mm;
   const r3 = 0.5 * metrics.g3_pitch_dia_mm;
+  const s1Offset = cfg.stage1_center_offset_mm ?? cfg.center_distance_gap_mm ?? 0;
+  const s2Offset = cfg.stage2_center_offset_mm ?? cfg.center_distance_gap_mm ?? 0;
   const exactA12 =
-    cfg.stage_mode === "direct_1stage"
+    (cfg.stage_mode === "direct_1stage"
       ? r1 + r3
       : cfg.stage_mode === "compound_2stage"
         ? r1 + r2p
-        : r1 + r2w;
-  const exactA23 = r2w + r3;
+        : r1 + r2w) + s1Offset;
+  const exactA23 = r2w + r3 + s2Offset;
+
+  const g1Shift = cfg.g1_profile_shift ?? 0;
+  const g2pShift = cfg.g2_pinion_profile_shift ?? 0;
+  const g2wShift = cfg.g2_wheel_profile_shift ?? 0;
+  const g3Shift = cfg.g3_profile_shift ?? 0;
+  const k1 = cfg.stage1_tip_shortening_k ?? 0;
+  const k2 = cfg.stage2_tip_shortening_k ?? 0;
 
   // Compute (x, y, z) centers for Gear 1, Gear 2, Gear 3
   let x1 = 0;
@@ -5885,8 +5956,13 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
     rimWallMm,
     hubOuterRadiusMm: hubOuterR,
     zOffsetMm: 0,
+    profileShift: g1Shift,
+    tipShorteningK: k1,
   });
-  const rf1 = Math.max(0.35 * r1, r1 - 1.2 * cfg.module_mm);
+  const rf1 =
+    Math.abs(g1Shift) > 1e-9 || Math.abs(k1) > 1e-9
+      ? Math.max(0.35 * r1, r1 - cfg.module_mm * (1.25 - g1Shift))
+      : Math.max(0.35 * r1, r1 - 1.2 * cfg.module_mm);
   const g1SubMesh = maybeEngraveSubMesh(
     g1RimBuilder.toSubMesh({
       id: "gear1-rim",
@@ -5978,8 +6054,13 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       rimWallMm,
       hubOuterRadiusMm: g2HubOuterR,
       zOffsetMm: 0,
+      profileShift: g2wShift,
+      tipShorteningK: k2,
     });
-    const rf2w = Math.max(0.35 * r2w, r2w - 1.2 * cfg.module_mm);
+    const rf2w =
+      Math.abs(g2wShift) > 1e-9 || Math.abs(k2) > 1e-9
+        ? Math.max(0.35 * r2w, r2w - cfg.module_mm * (1.25 - g2wShift))
+        : Math.max(0.35 * r2w, r2w - 1.2 * cfg.module_mm);
     const g2WheelSubMesh = maybeEngraveSubMesh(
       g2WheelBuilder.toSubMesh({
         id: "gear2-wheel",
@@ -6024,6 +6105,8 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       spokes: 0,
       hubOuterRadiusMm: cfg.g2_bore_mm,
       zOffsetMm: cfg.g2_wheel_face_mm,
+      profileShift: g2pShift,
+      tipShorteningK: k1,
     });
     submeshes.push(
       g2PinionBuilder.toSubMesh({
@@ -6095,8 +6178,14 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
     spokes: 0,
     hubOuterRadiusMm: cfg.g3_bore_mm,
     zOffsetMm: 0,
+    profileShift: g3Shift,
+    tipShorteningK: cfg.stage_mode === "direct_1stage" ? k1 : k2,
   });
-  const rf3 = Math.max(0.35 * r3, r3 - 1.2 * cfg.module_mm);
+  const k3 = cfg.stage_mode === "direct_1stage" ? k1 : k2;
+  const rf3 =
+    Math.abs(g3Shift) > 1e-9 || Math.abs(k3) > 1e-9
+      ? Math.max(0.35 * r3, r3 - cfg.module_mm * (1.25 - g3Shift))
+      : Math.max(0.35 * r3, r3 - 1.2 * cfg.module_mm);
   const g3BossR =
     cfg.g3_boss_height_mm > 0.5
       ? 0.5 * (cfg.g3_boss_diameter_mm ?? 4.0)

@@ -811,6 +811,298 @@
         box-shadow: 0 0 18px rgba(34, 211, 238, 0.18);
       }
 
+      /* 2-Stage Gear Ratio Calculator (Inspector Card & Full-Column Modal) */
+      #gearbox-quick-nav button {
+        padding: 0 4px;
+        font-size: 11px;
+      }
+      .gear-calc-target-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) auto auto;
+        gap: 5px;
+        align-items: end;
+        margin-bottom: 6px;
+      }
+      .gear-calc-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .gear-calc-chip {
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-deep);
+        color: var(--text-secondary);
+        font: 500 10.5px/22px var(--font-sans);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+      }
+      .gear-calc-chip:hover:not(:disabled) {
+        border-color: var(--accent);
+        color: var(--text-primary);
+      }
+      .gear-calc-chip.active {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .gear-calc-chip:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .gear-calc-sync-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .gear-calc-sync-row label.gear-calc-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        color: var(--text-secondary);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .gear-calc-sync-row input[type="checkbox"] {
+        width: 14px;
+        height: 14px;
+        accent-color: var(--accent-solid);
+        cursor: pointer;
+      }
+      .gear-calc-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        max-height: 272px;
+        overflow-y: auto;
+        margin-top: 7px;
+        padding-right: 2px;
+      }
+      .gear-calc-empty {
+        padding: 12px 10px;
+        border: 1px dashed var(--border-subtle);
+        border-radius: var(--radius-control);
+        font-size: 11px;
+        color: var(--text-muted);
+        text-align: center;
+      }
+      .gear-calc-row {
+        width: 100%;
+        height: auto;
+        min-height: 0;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        gap: 3px;
+        padding: 8px 9px;
+        white-space: normal;
+        text-align: left;
+        background: var(--bg-deep);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-control);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: border-color 0.14s var(--ease), background 0.14s var(--ease), transform 0.12s var(--ease);
+      }
+      .gear-calc-row:hover {
+        border-color: var(--accent);
+        background: rgba(34, 211, 238, 0.06);
+      }
+      .gear-calc-row.active {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        box-shadow: inset 3px 0 0 var(--accent-solid);
+      }
+      .gear-calc-row-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .gear-calc-row-ratio {
+        font: 600 12px/16px var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-primary);
+      }
+      .gear-calc-row-err {
+        font: 500 10.5px/14px var(--font-mono);
+        color: var(--text-muted);
+        margin-left: 4px;
+      }
+      .gear-calc-row-mid {
+        font: 500 11px/15px var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .gear-calc-row-bot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font: 400 10px/14px var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-muted);
+      }
+      .gear-calc-tier {
+        display: inline-flex;
+        align-items: center;
+        height: 18px;
+        padding: 0 6px;
+        border-radius: 999px;
+        font: 600 10px/18px var(--font-sans);
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .gear-calc-tier.tier-standard {
+        background: rgba(16, 185, 129, 0.16);
+        color: #34d399;
+      }
+      .gear-calc-tier.tier-robust {
+        background: rgba(14, 165, 233, 0.16);
+        color: #38bdf8;
+      }
+      .gear-calc-tier.tier-caution {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fbbf24;
+      }
+      .gear-calc-tier.tier-borderline,
+      .gear-calc-tier.tier-impractical {
+        background: rgba(239, 68, 68, 0.16);
+        color: #f87171;
+      }
+
+      /* Full-Column Expandable Calculator Modal */
+      #gear-calc-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(7, 8, 13, 0.72);
+      }
+      #gear-calc-modal[hidden] {
+        display: none !important;
+      }
+      .gear-calc-modal-dialog {
+        width: min(1240px, calc(100vw - 24px));
+        max-height: calc(100vh - 36px);
+        display: flex;
+        flex-direction: column;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-panel);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), var(--top-highlight);
+        overflow: hidden;
+      }
+      .gear-calc-modal-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        background: var(--bg-deep);
+        border-bottom: 1px solid var(--border-hairline);
+        flex-shrink: 0;
+      }
+      .gear-calc-modal-controls {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+        gap: 8px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border-hairline);
+        background: var(--bg-card);
+        flex-shrink: 0;
+      }
+      .gear-calc-modal-table-wrap {
+        flex: 1;
+        min-height: 200px;
+        overflow: auto;
+        padding: 0;
+      }
+      #gear-calc-modal-table {
+        width: 100%;
+        border-collapse: collapse;
+        font: 400 10.5px/15px var(--font-mono);
+        font-variant-numeric: tabular-nums;
+      }
+      #gear-calc-modal-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--bg-deep);
+        color: var(--text-secondary);
+        font: 600 10px/14px var(--font-sans);
+        text-align: left;
+        padding: 7px 5px;
+        border-bottom: 1px solid var(--border-subtle);
+        white-space: nowrap;
+      }
+      #gear-calc-modal-table thead th.num,
+      #gear-calc-modal-table tbody td.num {
+        text-align: right;
+      }
+      #gear-calc-modal-table thead th button.sort-th-btn {
+        height: auto;
+        line-height: 14px;
+        background: transparent;
+        border: none;
+        padding: 0;
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #gear-calc-modal-table thead th button.sort-th-btn:hover,
+      #gear-calc-modal-table thead th button.sort-th-btn.active {
+        color: var(--accent);
+      }
+      #gear-calc-modal-table tbody tr {
+        border-bottom: 1px solid var(--border-hairline);
+        cursor: pointer;
+        transition: background 0.12s var(--ease);
+      }
+      #gear-calc-modal-table tbody tr:hover {
+        background: rgba(34, 211, 238, 0.06);
+      }
+      #gear-calc-modal-table tbody tr.active {
+        background: var(--accent-soft);
+      }
+      #gear-calc-modal-table tbody td {
+        padding: 6px 5px;
+        color: var(--text-primary);
+        white-space: nowrap;
+      }
+      .gear-calc-modal-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 14px;
+        border-top: 1px solid var(--border-hairline);
+        background: var(--bg-deep);
+        font-size: 11px;
+        color: var(--text-muted);
+        flex-shrink: 0;
+      }
+
       /* Panel Header (Overflow-safe) */
       .panel-header {
         display: flex;
@@ -2768,6 +3060,77 @@
         border-color: #93c5fd;
         box-shadow: 0 18px 40px rgba(24, 24, 27, 0.14);
       }
+      body[data-ui-style="atelier"] .gear-calc-row {
+        background: #ffffff;
+        border-color: #cbd5e1;
+      }
+      body[data-ui-style="atelier"] .gear-calc-row:hover {
+        border-color: #1d4ed8;
+        background: #eff6ff;
+      }
+      body[data-ui-style="atelier"] .gear-calc-row.active {
+        border-color: #1d4ed8;
+        background: #eff6ff;
+        box-shadow: inset 3px 0 0 #1d4ed8;
+      }
+      body[data-ui-style="atelier"] .gear-calc-chip {
+        background: #ffffff;
+        border-color: #cbd5e1;
+        color: #334155;
+      }
+      body[data-ui-style="atelier"] .gear-calc-chip.active {
+        background: #eff6ff;
+        border-color: #1d4ed8;
+        color: #1d4ed8;
+      }
+      body[data-ui-style="atelier"] .gear-calc-tier.tier-standard {
+        background: #dcfce7;
+        color: #047857;
+      }
+      body[data-ui-style="atelier"] .gear-calc-tier.tier-robust {
+        background: #dbeafe;
+        color: #1d4ed8;
+      }
+      body[data-ui-style="atelier"] .gear-calc-tier.tier-caution {
+        background: #fef3c7;
+        color: #b45309;
+      }
+      body[data-ui-style="atelier"] .gear-calc-tier.tier-borderline,
+      body[data-ui-style="atelier"] .gear-calc-tier.tier-impractical {
+        background: #fee2e2;
+        color: #b91c1c;
+      }
+      body[data-ui-style="atelier"] #gear-calc-modal {
+        background: rgba(24, 24, 27, 0.45);
+      }
+      body[data-ui-style="atelier"] .gear-calc-modal-dialog {
+        background: #ffffff;
+        border-color: #93c5fd;
+        box-shadow: 0 24px 56px rgba(24, 24, 27, 0.22);
+      }
+      body[data-ui-style="atelier"] .gear-calc-modal-header,
+      body[data-ui-style="atelier"] .gear-calc-modal-footer {
+        background: #f7f9fc;
+        border-color: #cbd5e1;
+      }
+      body[data-ui-style="atelier"] .gear-calc-modal-controls {
+        background: #ffffff;
+        border-color: #cbd5e1;
+      }
+      body[data-ui-style="atelier"] #gear-calc-modal-table thead th {
+        background: #f7f9fc;
+        color: #334155;
+        border-color: #cbd5e1;
+      }
+      body[data-ui-style="atelier"] #gear-calc-modal-table tbody tr {
+        border-color: #e2e8f0;
+      }
+      body[data-ui-style="atelier"] #gear-calc-modal-table tbody tr:hover {
+        background: #f8fafc;
+      }
+      body[data-ui-style="atelier"] #gear-calc-modal-table tbody tr.active {
+        background: #eff6ff;
+      }
       body[data-ui-style="atelier"].studio-nose-mode #nosecone-inspector {
         left: auto;
         right: var(--dock-gap);
@@ -4227,6 +4590,9 @@
               <button id="btn-max-out-drivetrain" class="btn-primary btn-mini" type="button" style="flex: 1">Max Out Gear &amp; Load</button>
               <button id="btn-match-load-only" class="btn-mini" type="button">Match Load</button>
             </div>
+            <div class="toolbar" style="margin-top: 6px">
+              <button id="btn-open-gear-calc-from-aero" class="btn-mini" type="button" style="width: 100%" title="Jump to Gearbox Studio 2-Stage Ratio Calculator prefilled with this ratio">Open 2-Stage Gear Calc</button>
+            </div>
             <details class="smart-drawer" style="margin-top: 8px; border: none; background: var(--bg-deep)">
               <summary style="padding: 6px 8px">
                 <span>How to Max Out Guide (3 Steps)</span>
@@ -4339,7 +4705,8 @@
       </div>
 
       <nav class="section-nav" id="gearbox-quick-nav" aria-label="Gear Selection Navigation">
-        <button id="btn-select-gear-train" type="button" class="active">Train</button>
+        <button id="btn-select-gear-calc" type="button" class="active">Calc</button>
+        <button id="btn-select-gear-train" type="button">Train</button>
         <button id="btn-select-gear-g1" type="button">G1 Bull</button>
         <button id="btn-select-gear-g2" type="button">G2 Idler</button>
         <button id="btn-select-gear-g3" type="button">G3 Pinion</button>
@@ -4356,6 +4723,87 @@
           <button id="btn-gear-preset-gear4-25" class="btn-mini active" type="button" style="flex: 1" title="Matched Gear4 25:1 Helical 2-Stage Compound (60->12 / 60->12, beta=10 deg, 4x20mm holes)">Gear4 25:1</button>
           <button id="btn-gear-preset-gear4-5" class="btn-mini" type="button" style="flex: 1" title="Gear4 5:1 Helical 1-Stage Direct Mesh (60->12, beta=10 deg)">Gear4 5:1</button>
           <button id="btn-gear-preset-comp-11" class="btn-mini" type="button" style="flex: 1" title="Legacy 11.2:1 Compound Spoked Gearbox (60->15 / 56->20, beta=15 deg)">11.2:1 Ref</button>
+        </div>
+
+        <div id="gear-calc-card" class="aero-subbox" style="margin-top: 0; margin-bottom: 8px; border-left: 3px solid var(--accent-solid)">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px">
+            <span style="font-weight: 600; color: var(--text-primary)">2-Stage Ratio Calc</span>
+            <div style="display: flex; align-items: center; gap: 6px">
+              <span id="gear-calc-count-badge" class="section-meta">0 match</span>
+              <button id="btn-gear-calc-expand" class="btn-mini" type="button" title="Open full-column comparison table">Expand Table</button>
+            </div>
+          </div>
+
+          <div class="gear-calc-target-row">
+            <div class="field">
+              <label for="gear-calc-target" class="scrub-label" data-scrub-for="gear-calc-target">Target Ratio (:1)</label>
+              <input id="gear-calc-target" type="number" min="1.0" max="60.0" step="0.1" value="16" />
+            </div>
+            <button id="btn-gear-calc-aero-opt" class="btn-mini" type="button" title="Fill target ratio from Aero Drivetrain Optimizer">Aero Opt</button>
+            <button id="btn-gear-calc-show-all" class="btn-mini" type="button" aria-pressed="false" title="List all possible combinations regardless of target tolerance">Show All</button>
+          </div>
+
+          <div class="grid-2" style="margin-bottom: 6px">
+            <div class="field">
+              <label for="gear-calc-center" class="scrub-label" data-scrub-for="gear-calc-center">Center a (mm)</label>
+              <input id="gear-calc-center" type="number" min="15" max="150" step="0.5" value="45.0" />
+            </div>
+            <div class="field">
+              <label for="gear-calc-gap" class="scrub-label" data-scrub-for="gear-calc-gap">Gap +Δa (mm)</label>
+              <input id="gear-calc-gap" type="number" min="-1" max="3" step="0.05" value="0.4" />
+            </div>
+            <div class="field">
+              <label for="gear-calc-tol" class="scrub-label" data-scrub-for="gear-calc-tol">Tolerance (±%)</label>
+              <input id="gear-calc-tol" type="number" min="0.1" max="100" step="0.5" value="5.0" />
+            </div>
+            <div class="field">
+              <label for="gear-calc-min-pinion" class="scrub-label" data-scrub-for="gear-calc-min-pinion">Min Pinion Z</label>
+              <input id="gear-calc-min-pinion" type="number" min="8" max="24" step="1" value="12" />
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="gear-calc-center-mode">Shaft Spacing</label>
+              <select id="gear-calc-center-mode">
+                <option value="fixed" selected>Fixed Center + Gap</option>
+                <option value="free">Free Distance</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="gear-calc-shift-mode">Profile Shift Mode</label>
+              <select id="gear-calc-shift-mode">
+                <option value="profile_fdm" selected>ISO Shift (FDM)</option>
+                <option value="profile_zero">ISO Shift (Zero)</option>
+                <option value="unshifted_gap">Unshifted (Gap)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="gear-calc-chip-row" role="group" aria-label="Calculator Filters">
+            <button id="btn-calc-filter-sym" class="gear-calc-chip" type="button" aria-pressed="false">Symmetric</button>
+            <button id="btn-calc-filter-z17" class="gear-calc-chip" type="button" aria-pressed="false">z ≥ 17</button>
+            <button id="btn-calc-filter-pm1" class="gear-calc-chip" type="button" aria-pressed="false">±1 Sum</button>
+            <button id="btn-calc-filter-hunt" class="gear-calc-chip" type="button" aria-pressed="false">Hunting</button>
+            <button id="btn-calc-swap-stages" class="gear-calc-chip" type="button" aria-pressed="false">Swap S1/S2</button>
+          </div>
+
+          <div class="gear-calc-sync-row">
+            <div class="field" style="flex: 1">
+              <select id="gear-calc-sort" aria-label="Sort gear combinations">
+                <option value="error" selected>Sort: Closest Error</option>
+                <option value="pinion">Sort: Strongest Pinion</option>
+                <option value="contact">Sort: Highest Contact εα</option>
+                <option value="symmetric">Sort: Symmetric First</option>
+              </select>
+            </div>
+            <label class="gear-calc-check" for="gear-calc-auto-sync-aero">
+              <input id="gear-calc-auto-sync-aero" type="checkbox" checked />
+              <span>Auto-Sync Aero</span>
+            </label>
+          </div>
+
+          <div id="gear-calc-list" class="gear-calc-list" role="listbox" aria-label="Selectable 2-Stage Gear Combinations"></div>
         </div>
 
         <div id="gear-train-card" class="aero-subbox" style="margin-top: 0">
@@ -4857,6 +5305,95 @@
         <span>Aero</span>
       </button>
     </nav>
+
+    <!-- Full-Column 2-Stage Gear Ratio Calculator Modal -->
+    <div id="gear-calc-modal" role="dialog" aria-modal="true" aria-labelledby="gear-calc-modal-title" hidden>
+      <div class="gear-calc-modal-dialog">
+        <div class="gear-calc-modal-header">
+          <div class="brand-title">
+            <span class="brand-dot" style="background: var(--accent)" aria-hidden="true"></span>
+            <h2 id="gear-calc-modal-title" style="margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text-primary)">2-Stage Gear Ratio Calculator — Full Engineering Table</h2>
+            <span id="gear-calc-modal-summary" class="section-meta">0 matches</span>
+          </div>
+          <div class="toolbar" style="gap: 6px; flex-shrink: 0">
+            <button id="modal-calc-show-all" class="btn-mini" type="button" aria-pressed="false">Show All</button>
+            <button id="btn-close-gear-calc-modal" class="btn-icon" type="button" title="Close Table (Esc)" aria-label="Close Full Table">
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><line x1="3" y1="3" x2="13" y2="13"/><line x1="13" y1="3" x2="3" y2="13"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="gear-calc-modal-controls">
+          <div class="field">
+            <label for="modal-calc-target">Target Ratio (:1)</label>
+            <input id="modal-calc-target" type="number" min="1.0" max="60.0" step="0.1" value="16" />
+          </div>
+          <div class="field">
+            <label for="modal-calc-center">Center a (mm)</label>
+            <input id="modal-calc-center" type="number" min="15" max="150" step="0.5" value="45.0" />
+          </div>
+          <div class="field">
+            <label for="modal-calc-gap">Gap +Δa (mm)</label>
+            <input id="modal-calc-gap" type="number" min="-1" max="3" step="0.05" value="0.4" />
+          </div>
+          <div class="field">
+            <label for="modal-calc-tol">Tolerance (±%)</label>
+            <input id="modal-calc-tol" type="number" min="0.1" max="100" step="0.5" value="5.0" />
+          </div>
+          <div class="field">
+            <label for="modal-calc-min-pinion">Min Pinion Z</label>
+            <input id="modal-calc-min-pinion" type="number" min="8" max="24" step="1" value="12" />
+          </div>
+          <div class="field">
+            <label for="modal-calc-center-mode">Shaft Spacing</label>
+            <select id="modal-calc-center-mode">
+              <option value="fixed" selected>Fixed + Gap</option>
+              <option value="free">Free Distance</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="modal-calc-shift-mode">Profile Shift</label>
+            <select id="modal-calc-shift-mode">
+              <option value="profile_fdm" selected>ISO Shift (FDM)</option>
+              <option value="profile_zero">ISO Shift (Zero)</option>
+              <option value="unshifted_gap">Unshifted (Gap)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="gear-calc-modal-table-wrap">
+          <table id="gear-calc-modal-table">
+            <thead>
+              <tr>
+                <th class="num">#</th>
+                <th class="num"><button type="button" class="sort-th-btn active" data-calc-sort="error">Ratio (:1)</button></th>
+                <th class="num">Error</th>
+                <th>Stage 1 (G1:G2p)</th>
+                <th class="num">S1 r / ra (mm)</th>
+                <th>Stage 2 (G2w:G3)</th>
+                <th class="num">S2 r / ra (mm)</th>
+                <th class="num">a₁₂ / a₂₃</th>
+                <th>Shift (x₁,x₂p / x₂w,x₃)</th>
+                <th class="num"><button type="button" class="sort-th-btn" data-calc-sort="contact">εα min</button></th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="gear-calc-modal-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="gear-calc-modal-footer">
+          <span id="gear-calc-modal-foot-note">Click any row to apply tooth counts, ISO 21771 profile shifts, and working shaft center distances to the 3D gears.</span>
+          <div class="toolbar" style="gap: 6px">
+            <button id="modal-calc-filter-pm1" class="gear-calc-chip" type="button" aria-pressed="false">±1 Sum</button>
+            <button id="modal-calc-filter-sym" class="gear-calc-chip" type="button" aria-pressed="false">Symmetric</button>
+            <button id="modal-calc-filter-z17" class="gear-calc-chip" type="button" aria-pressed="false">z ≥ 17</button>
+            <button id="modal-calc-swap-stages" class="gear-calc-chip" type="button" aria-pressed="false">Swap S1/S2</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

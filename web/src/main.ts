@@ -71,8 +71,13 @@ import {
   buildGearboxMeshes,
   computeGearboxMetrics,
   defaultGearboxConfig,
+  defaultGearCalcQuery,
   exportGearStlBytes,
   getGearboxPreset,
+  type GearCalcQuery,
+  type GearCalcResult,
+  type GearCalcSortBy,
+  type GearCenterDistanceMode,
   type GearExportTarget,
   type GearEngraveFace,
   type GearEngraveLabelStyle,
@@ -82,7 +87,12 @@ import {
   type GearboxLayoutMode,
   type GearboxPresetKey,
   type GearboxStageMode,
+  type GearShiftMode,
+  type TwoStageGearCandidate,
+  applyGearCandidateToConfig,
+  matchesGearCandidateConfig,
   solveGearTeethForTargetRatio,
+  solveTwoStageGearSystems,
   defaultRulesetForGeneratorPreset,
   GENERATOR_PRESETS,
   type GeneratorPresetKey,
@@ -714,10 +724,52 @@ const btnCloseGearboxInspector = document.getElementById("btn-close-gearbox-insp
 const btnToggleGearboxInspector = document.getElementById("btn-toggle-gearbox-inspector") as HTMLButtonElement | null;
 const gearInspectorActiveBadge = document.getElementById("gear-inspector-active-badge");
 
+const btnSelectGearCalc = document.getElementById("btn-select-gear-calc") as HTMLButtonElement | null;
 const btnSelectGearTrain = document.getElementById("btn-select-gear-train") as HTMLButtonElement | null;
 const btnSelectGearG1 = document.getElementById("btn-select-gear-g1") as HTMLButtonElement | null;
 const btnSelectGearG2 = document.getElementById("btn-select-gear-g2") as HTMLButtonElement | null;
 const btnSelectGearG3 = document.getElementById("btn-select-gear-g3") as HTMLButtonElement | null;
+
+// ---- 2-Stage Gear Ratio Calculator DOM Elements ----
+const btnOpenGearCalcFromAero = document.getElementById("btn-open-gear-calc-from-aero") as HTMLButtonElement | null;
+const gearCalcCard = document.getElementById("gear-calc-card");
+const gearCalcCountBadge = document.getElementById("gear-calc-count-badge");
+const btnGearCalcExpand = document.getElementById("btn-gear-calc-expand") as HTMLButtonElement | null;
+const inputGearCalcTarget = document.getElementById("gear-calc-target") as HTMLInputElement | null;
+const btnGearCalcAeroOpt = document.getElementById("btn-gear-calc-aero-opt") as HTMLButtonElement | null;
+const btnGearCalcShowAll = document.getElementById("btn-gear-calc-show-all") as HTMLButtonElement | null;
+const inputGearCalcCenter = document.getElementById("gear-calc-center") as HTMLInputElement | null;
+const inputGearCalcGap = document.getElementById("gear-calc-gap") as HTMLInputElement | null;
+const inputGearCalcTol = document.getElementById("gear-calc-tol") as HTMLInputElement | null;
+const inputGearCalcMinPinion = document.getElementById("gear-calc-min-pinion") as HTMLInputElement | null;
+const selectGearCalcCenterMode = document.getElementById("gear-calc-center-mode") as HTMLSelectElement | null;
+const selectGearCalcShiftMode = document.getElementById("gear-calc-shift-mode") as HTMLSelectElement | null;
+const btnCalcFilterSym = document.getElementById("btn-calc-filter-sym") as HTMLButtonElement | null;
+const btnCalcFilterZ17 = document.getElementById("btn-calc-filter-z17") as HTMLButtonElement | null;
+const btnCalcFilterPm1 = document.getElementById("btn-calc-filter-pm1") as HTMLButtonElement | null;
+const btnCalcFilterHunt = document.getElementById("btn-calc-filter-hunt") as HTMLButtonElement | null;
+const btnCalcSwapStages = document.getElementById("btn-calc-swap-stages") as HTMLButtonElement | null;
+const selectGearCalcSort = document.getElementById("gear-calc-sort") as HTMLSelectElement | null;
+const inputGearCalcAutoSyncAero = document.getElementById("gear-calc-auto-sync-aero") as HTMLInputElement | null;
+const gearCalcList = document.getElementById("gear-calc-list");
+
+const gearCalcModal = document.getElementById("gear-calc-modal");
+const gearCalcModalSummary = document.getElementById("gear-calc-modal-summary");
+const btnCloseGearCalcModal = document.getElementById("btn-close-gear-calc-modal") as HTMLButtonElement | null;
+const btnModalCalcShowAll = document.getElementById("modal-calc-show-all") as HTMLButtonElement | null;
+const inputModalCalcTarget = document.getElementById("modal-calc-target") as HTMLInputElement | null;
+const inputModalCalcCenter = document.getElementById("modal-calc-center") as HTMLInputElement | null;
+const inputModalCalcGap = document.getElementById("modal-calc-gap") as HTMLInputElement | null;
+const inputModalCalcTol = document.getElementById("modal-calc-tol") as HTMLInputElement | null;
+const inputModalCalcMinPinion = document.getElementById("modal-calc-min-pinion") as HTMLInputElement | null;
+const selectModalCalcCenterMode = document.getElementById("modal-calc-center-mode") as HTMLSelectElement | null;
+const selectModalCalcShiftMode = document.getElementById("modal-calc-shift-mode") as HTMLSelectElement | null;
+const btnModalCalcFilterPm1 = document.getElementById("modal-calc-filter-pm1") as HTMLButtonElement | null;
+const btnModalCalcFilterSym = document.getElementById("modal-calc-filter-sym") as HTMLButtonElement | null;
+const btnModalCalcFilterZ17 = document.getElementById("modal-calc-filter-z17") as HTMLButtonElement | null;
+const btnModalCalcSwapStages = document.getElementById("modal-calc-swap-stages") as HTMLButtonElement | null;
+const gearCalcModalTable = document.getElementById("gear-calc-modal-table");
+const gearCalcModalTbody = document.getElementById("gear-calc-modal-tbody");
 
 const btnTbGearLayoutSide = document.getElementById("btn-tb-gear-layout-side") as HTMLButtonElement | null;
 const btnTbGearLayoutMesh = document.getElementById("btn-tb-gear-layout-mesh") as HTMLButtonElement | null;
@@ -788,6 +840,9 @@ const btnExportGear2 = document.getElementById("btn-export-gear2") as HTMLButton
 const btnExportGear3 = document.getElementById("btn-export-gear3") as HTMLButtonElement | null;
 let activeGearLayoutMode: GearboxLayoutMode = defaultGearboxConfig().layout_mode;
 let activeGearExtraSpec: Partial<GearboxConfig> = { ...defaultGearboxConfig() };
+let gearCalcState: GearCalcQuery = defaultGearCalcQuery();
+let latestGearCalcResult: GearCalcResult | null = null;
+let gearCalcAutoSyncAero = true;
 
 function isStationLocked(spanRatio: number): boolean {
   return lockedSpanRatios.some((r) => Math.abs(r - spanRatio) <= RATIO_EPS);
@@ -1497,6 +1552,15 @@ function readCurrentGearboxConfig(): GearboxConfig {
         : selectGearEngraveLabel?.value === "teeth_module"
           ? "teeth_module"
           : "teeth_t",
+    center_distance_gap_mm: activeGearExtraSpec.center_distance_gap_mm,
+    stage1_center_offset_mm: activeGearExtraSpec.stage1_center_offset_mm,
+    stage2_center_offset_mm: activeGearExtraSpec.stage2_center_offset_mm,
+    g1_profile_shift: activeGearExtraSpec.g1_profile_shift,
+    g2_pinion_profile_shift: activeGearExtraSpec.g2_pinion_profile_shift,
+    g2_wheel_profile_shift: activeGearExtraSpec.g2_wheel_profile_shift,
+    g3_profile_shift: activeGearExtraSpec.g3_profile_shift,
+    stage1_tip_shortening_k: activeGearExtraSpec.stage1_tip_shortening_k,
+    stage2_tip_shortening_k: activeGearExtraSpec.stage2_tip_shortening_k,
   };
 }
 
@@ -1510,13 +1574,25 @@ function applyGearboxConfigToDom(cfg: GearboxConfig) {
   activeGearLayoutMode = cfg.layout_mode || def.layout_mode;
   activeGearExtraSpec = {
     g1_hole_dia_mm: cfg.g1_hole_dia_mm ?? def.g1_hole_dia_mm,
-    g1_hole_bcd_radius_mm: cfg.g1_hole_bcd_radius_mm ?? def.g1_hole_bcd_radius_mm,
+    g1_hole_bcd_radius_mm:
+      cfg.g1_hole_bcd_radius_mm ?? (cfg.g1_teeth === 60 ? def.g1_hole_bcd_radius_mm : undefined),
     g2_hole_dia_mm: cfg.g2_hole_dia_mm ?? def.g2_hole_dia_mm,
-    g2_hole_bcd_radius_mm: cfg.g2_hole_bcd_radius_mm ?? def.g2_hole_bcd_radius_mm,
+    g2_hole_bcd_radius_mm:
+      cfg.g2_hole_bcd_radius_mm ??
+      (cfg.g2_wheel_teeth === 60 ? def.g2_hole_bcd_radius_mm : undefined),
     g2_collar_height_mm: cfg.g2_collar_height_mm ?? def.g2_collar_height_mm,
     g2_collar_dia_mm: cfg.g2_collar_dia_mm ?? def.g2_collar_dia_mm,
     g3_boss_diameter_mm:
       cfg.g3_boss_diameter_mm ?? (cfg.g3_teeth >= 18 ? Math.max(cfg.g3_bore_mm + 3.2, 10.5) : def.g3_boss_diameter_mm),
+    center_distance_gap_mm: cfg.center_distance_gap_mm,
+    stage1_center_offset_mm: cfg.stage1_center_offset_mm,
+    stage2_center_offset_mm: cfg.stage2_center_offset_mm,
+    g1_profile_shift: cfg.g1_profile_shift,
+    g2_pinion_profile_shift: cfg.g2_pinion_profile_shift,
+    g2_wheel_profile_shift: cfg.g2_wheel_profile_shift,
+    g3_profile_shift: cfg.g3_profile_shift,
+    stage1_tip_shortening_k: cfg.stage1_tip_shortening_k,
+    stage2_tip_shortening_k: cfg.stage2_tip_shortening_k,
   };
 
   btnGearLayoutSide?.classList.toggle("active", activeGearLayoutMode === "side_by_side");
@@ -1613,13 +1689,27 @@ function updateGearboxPanelUi(): GearboxConfig {
   if (inputGearEngraveSize) inputGearEngraveSize.disabled = engraveDisabled;
   if (selectGearEngraveLabel) selectGearEngraveLabel.disabled = engraveDisabled;
   if (g1DiaBadge) {
-    g1DiaBadge.textContent = `Øp ${m.g1_pitch_dia_mm.toFixed(1)} · Øo ${m.g1_outer_dia_mm.toFixed(1)} mm`;
+    const x1Str =
+      Math.abs(cfg.g1_profile_shift ?? 0) > 1e-3
+        ? ` · x ${(cfg.g1_profile_shift ?? 0) >= 0 ? "+" : ""}${(cfg.g1_profile_shift ?? 0).toFixed(2)}`
+        : "";
+    g1DiaBadge.textContent = `Øp ${m.g1_pitch_dia_mm.toFixed(1)} · Øo ${m.g1_outer_dia_mm.toFixed(1)} mm${x1Str}`;
   }
   if (g2DiaBadge) {
-    g2DiaBadge.textContent = `Øp ${m.g2_wheel_pitch_dia_mm.toFixed(1)} / ${m.g2_pinion_pitch_dia_mm.toFixed(1)} mm`;
+    const x2w = cfg.g2_wheel_profile_shift ?? 0;
+    const x2p = cfg.g2_pinion_profile_shift ?? 0;
+    const x2Str =
+      Math.abs(x2w) > 1e-3 || Math.abs(x2p) > 1e-3
+        ? ` · x ${x2w >= 0 ? "+" : ""}${x2w.toFixed(2)}/${x2p >= 0 ? "+" : ""}${x2p.toFixed(2)}`
+        : "";
+    g2DiaBadge.textContent = `Øp ${m.g2_wheel_pitch_dia_mm.toFixed(1)} / ${m.g2_pinion_pitch_dia_mm.toFixed(1)} mm${x2Str}`;
   }
   if (g3DiaBadge) {
-    g3DiaBadge.textContent = `Øp ${m.g3_pitch_dia_mm.toFixed(1)} · Øo ${m.g3_outer_dia_mm.toFixed(1)} mm`;
+    const x3Str =
+      Math.abs(cfg.g3_profile_shift ?? 0) > 1e-3
+        ? ` · x ${(cfg.g3_profile_shift ?? 0) >= 0 ? "+" : ""}${(cfg.g3_profile_shift ?? 0).toFixed(2)}`
+        : "";
+    g3DiaBadge.textContent = `Øp ${m.g3_pitch_dia_mm.toFixed(1)} · Øo ${m.g3_outer_dia_mm.toFixed(1)} mm${x3Str}`;
   }
   if (gear2Card) {
     gear2Card.style.display = cfg.stage_mode === "direct_1stage" ? "none" : "block";
@@ -1636,7 +1726,13 @@ function updateGearboxPanelUi(): GearboxConfig {
       cfg.stage_mode === "direct_1stage"
         ? `Shaft Center Distance: a₁₃ = ${m.center_distance_12_mm.toFixed(2)} mm`
         : `Shaft Centers: a₁₂ = ${m.center_distance_12_mm.toFixed(2)} mm · a₂₃ = ${m.center_distance_23_mm.toFixed(2)} mm`;
-    gearboxMetricsReadout.textContent = `Total Ratio G = ${m.total_ratio.toFixed(2)}:1 (Stage 1: ${m.stage1_ratio.toFixed(2)}× · Stage 2: ${m.stage2_ratio.toFixed(2)}×) · ${centerInfo}`;
+    const hasShift =
+      Math.abs(cfg.g1_profile_shift ?? 0) > 1e-3 ||
+      Math.abs(cfg.g2_pinion_profile_shift ?? 0) > 1e-3 ||
+      Math.abs(cfg.g2_wheel_profile_shift ?? 0) > 1e-3 ||
+      Math.abs(cfg.g3_profile_shift ?? 0) > 1e-3;
+    const shiftInfo = hasShift ? " · ISO Profile Shift Active" : "";
+    gearboxMetricsReadout.textContent = `Total Ratio G = ${m.total_ratio.toFixed(2)}:1 (Stage 1: ${m.stage1_ratio.toFixed(2)}× · Stage 2: ${m.stage2_ratio.toFixed(2)}×) · ${centerInfo}${shiftInfo}`;
   }
   return cfg;
 }
@@ -1709,6 +1805,7 @@ function selectGear(gearIdx: 1 | 2 | 3 | null, openInspector: boolean = true) {
   }
 
   // Update quick-nav buttons
+  btnSelectGearCalc?.classList.remove("active");
   btnSelectGearTrain?.classList.toggle("active", gearIdx === null);
   btnSelectGearG1?.classList.toggle("active", gearIdx === 1);
   btnSelectGearG2?.classList.toggle("active", gearIdx === 2);
@@ -3785,6 +3882,7 @@ function readCurrentWorkbenchUiSnapshot(): WorkbenchUiSnapshot {
     gen_r_load: Number.parseFloat(inputGenRLoad.value) || 12.0,
     exp_data_log: inputExpData.value || "",
     gearbox: readCurrentGearboxConfig(),
+    gear_calc: { ...gearCalcState },
     nosecone: readCurrentNoseConeConfig(),
     studio_mode: studioMode,
     gearbox_selected_gear: selectedGearIndex,
@@ -3862,6 +3960,22 @@ function applyWorkbenchUiSnapshotToDom(wb: WorkbenchUiSnapshot) {
   } else {
     applyGearboxConfigToDom(defaultGearboxConfig());
   }
+  if (wb.gear_calc) {
+    gearCalcState = {
+      ...defaultGearCalcQuery(
+        wb.gearbox?.module_mm ?? 1.25,
+        wb.gearbox?.pressure_angle_deg ?? 20.0,
+      ),
+      ...wb.gear_calc,
+    };
+  } else {
+    gearCalcState = defaultGearCalcQuery(
+      wb.gearbox?.module_mm ?? 1.25,
+      wb.gearbox?.pressure_angle_deg ?? 20.0,
+    );
+  }
+  syncGearCalcControlsToDom();
+  renderGearCalcResults();
   if (wb.nosecone) {
     applyNoseConeConfigToDom(wb.nosecone);
   } else {
@@ -4290,6 +4404,19 @@ btnToggleGearboxInspector?.addEventListener("click", () => {
   syncDockAccessibilityState();
 });
 
+btnSelectGearCalc?.addEventListener("click", () => {
+  if (gearboxInspector) {
+    gearboxInspector.classList.add("open");
+    btnToggleGearboxInspector?.classList.add("active");
+    btnToggleGearboxInspector?.setAttribute("aria-pressed", "true");
+  }
+  btnSelectGearCalc.classList.add("active");
+  btnSelectGearTrain?.classList.remove("active");
+  btnSelectGearG1?.classList.remove("active");
+  btnSelectGearG2?.classList.remove("active");
+  btnSelectGearG3?.classList.remove("active");
+  gearCalcCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+});
 btnSelectGearTrain?.addEventListener("click", () => selectGear(null, true));
 btnSelectGearG1?.addEventListener("click", () => selectGear(1, true));
 btnSelectGearG2?.addEventListener("click", () => selectGear(2, true));
@@ -4375,6 +4502,7 @@ function applyGearboxPresetAndRefresh(key: GearboxPresetKey) {
     updateGearboxPanelUi();
   }
   rebuild3D(workingDesign);
+  renderGearCalcResults();
   scheduleAutoSave();
 }
 
@@ -4438,8 +4566,363 @@ selectGearStageMode?.addEventListener("change", () => {
 ].forEach((el) => {
   el?.addEventListener("change", () => {
     rebuild3D(workingDesign);
+    renderGearCalcResults();
     scheduleAutoSave();
   });
+});
+
+function formatGearCalcTierLabel(tier: TwoStageGearCandidate["feasibility"]): string {
+  if (tier === "standard") return "Standard z≥17";
+  if (tier === "robust") return "Robust Shift";
+  if (tier === "caution") return "Caution";
+  if (tier === "borderline") return "Borderline";
+  return "Impractical";
+}
+
+function syncGearCalcControlsToDom() {
+  const cfg = readCurrentGearboxConfig();
+  gearCalcState.module_mm = cfg.module_mm;
+  gearCalcState.pressure_angle_deg = cfg.pressure_angle_deg;
+
+  const setNum = (el: HTMLInputElement | null, val: number) => {
+    if (el && document.activeElement !== el) {
+      el.value = String(val);
+    }
+  };
+  setNum(inputGearCalcTarget, gearCalcState.target_ratio);
+  setNum(inputModalCalcTarget, gearCalcState.target_ratio);
+  setNum(inputGearCalcCenter, gearCalcState.center_distance_mm);
+  setNum(inputModalCalcCenter, gearCalcState.center_distance_mm);
+  setNum(inputGearCalcGap, gearCalcState.center_distance_gap_mm);
+  setNum(inputModalCalcGap, gearCalcState.center_distance_gap_mm);
+  setNum(inputGearCalcTol, gearCalcState.tolerance_pct);
+  setNum(inputModalCalcTol, gearCalcState.tolerance_pct);
+  setNum(inputGearCalcMinPinion, gearCalcState.min_pinion_teeth);
+  setNum(inputModalCalcMinPinion, gearCalcState.min_pinion_teeth);
+
+  if (selectGearCalcCenterMode) selectGearCalcCenterMode.value = gearCalcState.center_mode;
+  if (selectModalCalcCenterMode) selectModalCalcCenterMode.value = gearCalcState.center_mode;
+  if (selectGearCalcShiftMode) selectGearCalcShiftMode.value = gearCalcState.shift_mode;
+  if (selectModalCalcShiftMode) selectModalCalcShiftMode.value = gearCalcState.shift_mode;
+  if (selectGearCalcSort) selectGearCalcSort.value = gearCalcState.sort_by;
+  if (inputGearCalcAutoSyncAero) inputGearCalcAutoSyncAero.checked = gearCalcAutoSyncAero;
+
+  const isFree = gearCalcState.center_mode === "free";
+  const isUnshifted = gearCalcState.shift_mode === "unshifted_gap";
+  if (inputGearCalcCenter) inputGearCalcCenter.disabled = isFree;
+  if (inputModalCalcCenter) inputModalCalcCenter.disabled = isFree;
+  if (inputGearCalcTol) inputGearCalcTol.disabled = gearCalcState.show_all;
+  if (inputModalCalcTol) inputModalCalcTol.disabled = gearCalcState.show_all;
+
+  const pm1Disabled = isFree || isUnshifted;
+  if (btnCalcFilterPm1) btnCalcFilterPm1.disabled = pm1Disabled;
+  if (btnModalCalcFilterPm1) btnModalCalcFilterPm1.disabled = pm1Disabled;
+
+  const syncChip = (btn: HTMLButtonElement | null, active: boolean) => {
+    if (!btn) return;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  };
+  syncChip(btnGearCalcShowAll, gearCalcState.show_all);
+  syncChip(btnModalCalcShowAll, gearCalcState.show_all);
+  syncChip(btnCalcFilterSym, gearCalcState.symmetric_only);
+  syncChip(btnModalCalcFilterSym, gearCalcState.symmetric_only);
+  syncChip(btnCalcFilterZ17, gearCalcState.no_undercut_only);
+  syncChip(btnModalCalcFilterZ17, gearCalcState.no_undercut_only);
+  syncChip(btnCalcFilterPm1, gearCalcState.allow_z_sum_pm1 && !pm1Disabled);
+  syncChip(btnModalCalcFilterPm1, gearCalcState.allow_z_sum_pm1 && !pm1Disabled);
+  syncChip(btnCalcFilterHunt, gearCalcState.hunting_only);
+  syncChip(btnCalcFilterHunt, gearCalcState.hunting_only);
+  syncChip(btnCalcSwapStages, gearCalcState.swap_stages);
+  syncChip(btnModalCalcSwapStages, gearCalcState.swap_stages);
+
+  gearCalcModalTable
+    ?.querySelectorAll<HTMLButtonElement>("button.sort-th-btn")
+    .forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.calcSort === gearCalcState.sort_by);
+    });
+}
+
+function applyCalculatedGearCandidate(cand: TwoStageGearCandidate) {
+  const curCfg = readCurrentGearboxConfig();
+  const nextCfg = applyGearCandidateToConfig(
+    {
+      ...curCfg,
+      module_mm: gearCalcState.module_mm,
+      pressure_angle_deg: gearCalcState.pressure_angle_deg,
+    },
+    cand,
+    gearCalcState.shift_mode,
+    gearCalcState.center_distance_gap_mm,
+  );
+  applyGearboxConfigToDom(nextCfg);
+  rebuild3D(workingDesign);
+
+  const m = computeGearboxMetrics(nextCfg);
+  if (gearCalcAutoSyncAero && inputGenGearRatio) {
+    inputGenGearRatio.value = String(m.total_ratio);
+    syncGearQuickButtons(m.total_ratio);
+    updateAeroPanel(workingDesign);
+  }
+  renderGearCalcResults();
+  scheduleAutoSave();
+  exportStatus.textContent = `Applied ${cand.stage1.z_wheel}:${cand.stage1.z_pinion} × ${cand.stage2.z_wheel}:${cand.stage2.z_pinion} (${m.total_ratio.toFixed(2)}:1 · a₁₂=${m.center_distance_12_mm.toFixed(2)} mm)`;
+}
+
+function renderGearCalcResults() {
+  const curCfg = readCurrentGearboxConfig();
+  gearCalcState.module_mm = curCfg.module_mm;
+  gearCalcState.pressure_angle_deg = curCfg.pressure_angle_deg;
+  const result = solveTwoStageGearSystems(gearCalcState);
+  latestGearCalcResult = result;
+
+  if (gearCalcCountBadge) {
+    gearCalcCountBadge.textContent = result.truncated
+      ? `${result.candidates.length}/${result.total_matches}`
+      : `${result.total_matches} match${result.total_matches === 1 ? "" : "es"}`;
+  }
+  if (gearCalcModalSummary) {
+    const zSumInfo =
+      result.searched_z_sums.length > 0
+        ? `z_sum ∈ {${result.searched_z_sums.join(",")}}`
+        : "free shaft distance";
+    gearCalcModalSummary.textContent = `${result.total_matches} matches · m=${result.query.module_mm} · ${zSumInfo}${
+      result.truncated ? ` (showing top ${result.candidates.length})` : ""
+    }`;
+  }
+
+  if (gearCalcList) {
+    gearCalcList.innerHTML = "";
+    if (result.candidates.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "gear-calc-empty";
+      empty.textContent =
+        "No combinations match these filters. Try widening Tolerance (±%), enabling ±1 Sum, or clicking Show All.";
+      gearCalcList.appendChild(empty);
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const cand of result.candidates) {
+        const s1 = cand.stage1;
+        const s2 = cand.stage2;
+        const isActive = matchesGearCandidateConfig(curCfg, cand);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `gear-calc-row${isActive ? " active" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(isActive));
+        btn.dataset.candId = cand.id;
+        btn.title = `${cand.feasibility_note} — Click to apply to 3D gears`;
+
+        const errSign = cand.error_pct >= 0 ? "+" : "";
+        const errText = gearCalcState.show_all
+          ? `z_sum ${s1.z_sum}/${s2.z_sum}`
+          : `${errSign}${cand.error_pct.toFixed(2)}%`;
+
+        const top = document.createElement("div");
+        top.className = "gear-calc-row-top";
+        const ratioSpan = document.createElement("span");
+        ratioSpan.className = "gear-calc-row-ratio";
+        ratioSpan.innerHTML = `${cand.total_ratio.toFixed(3)}:1 <span class="gear-calc-row-err">${errText}</span>`;
+        const badge = document.createElement("span");
+        badge.className = `gear-calc-tier tier-${cand.feasibility}`;
+        badge.textContent = isActive ? "Applied" : formatGearCalcTierLabel(cand.feasibility);
+        top.append(ratioSpan, badge);
+
+        const mid = document.createElement("div");
+        mid.className = "gear-calc-row-mid";
+        mid.textContent = `S1 ${s1.z_wheel}:${s1.z_pinion} (r ${s1.r_wheel_mm.toFixed(2)}/${s1.r_pinion_mm.toFixed(2)}) · S2 ${s2.z_wheel}:${s2.z_pinion} (r ${s2.r_wheel_mm.toFixed(2)}/${s2.r_pinion_mm.toFixed(2)})`;
+
+        const bot = document.createElement("div");
+        bot.className = "gear-calc-row-bot";
+        const leftBot = document.createElement("span");
+        leftBot.textContent = `a ${s1.a_work_mm.toFixed(2)}/${s2.a_work_mm.toFixed(2)} mm · εα ${cand.min_contact_ratio.toFixed(2)}`;
+        const rightBot = document.createElement("span");
+        rightBot.textContent = `x ${s1.x_pinion >= 0 ? "+" : ""}${s1.x_pinion.toFixed(2)}/${s2.x_pinion >= 0 ? "+" : ""}${s2.x_pinion.toFixed(2)}`;
+        bot.append(leftBot, rightBot);
+
+        btn.append(top, mid, bot);
+        btn.addEventListener("click", () => applyCalculatedGearCandidate(cand));
+        frag.appendChild(btn);
+      }
+      gearCalcList.appendChild(frag);
+    }
+  }
+
+  if (gearCalcModalTbody) {
+    gearCalcModalTbody.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    result.candidates.forEach((cand, idx) => {
+      const s1 = cand.stage1;
+      const s2 = cand.stage2;
+      const isActive = matchesGearCandidateConfig(curCfg, cand);
+      const tr = document.createElement("tr");
+      if (isActive) tr.className = "active";
+      tr.title = cand.feasibility_note;
+
+      const errSign = cand.error_pct >= 0 ? "+" : "";
+      const fmtX = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
+      tr.innerHTML = `
+        <td class="num">${idx + 1}</td>
+        <td class="num"><strong>${cand.total_ratio.toFixed(4)}</strong></td>
+        <td class="num">${errSign}${cand.error_pct.toFixed(2)}%</td>
+        <td><strong>${s1.z_wheel}:${s1.z_pinion}</strong> <span style="color:var(--text-muted)">(${s1.z_sum})</span></td>
+        <td class="num">${s1.r_wheel_mm.toFixed(2)}, ${s1.r_pinion_mm.toFixed(2)} / ${s1.ra_wheel_mm.toFixed(2)}, ${s1.ra_pinion_mm.toFixed(2)}</td>
+        <td><strong>${s2.z_wheel}:${s2.z_pinion}</strong> <span style="color:var(--text-muted)">(${s2.z_sum})</span></td>
+        <td class="num">${s2.r_wheel_mm.toFixed(2)}, ${s2.r_pinion_mm.toFixed(2)} / ${s2.ra_wheel_mm.toFixed(2)}, ${s2.ra_pinion_mm.toFixed(2)}</td>
+        <td class="num">${s1.a_work_mm.toFixed(2)} / ${s2.a_work_mm.toFixed(2)}</td>
+        <td>(${fmtX(s1.x_wheel)}, ${fmtX(s1.x_pinion)}) / (${fmtX(s2.x_wheel)}, ${fmtX(s2.x_pinion)})</td>
+        <td class="num">${cand.min_contact_ratio.toFixed(2)}</td>
+        <td><span class="gear-calc-tier tier-${cand.feasibility}">${formatGearCalcTierLabel(cand.feasibility)}</span></td>
+        <td><button type="button" class="btn-mini${isActive ? " active" : ""}">${isActive ? "Applied" : "Apply"}</button></td>
+      `;
+      tr.addEventListener("click", () => applyCalculatedGearCandidate(cand));
+      frag.appendChild(tr);
+    });
+    gearCalcModalTbody.appendChild(frag);
+  }
+}
+
+function openGearCalcModal() {
+  if (!gearCalcModal) return;
+  syncGearCalcControlsToDom();
+  renderGearCalcResults();
+  gearCalcModal.hidden = false;
+  btnCloseGearCalcModal?.focus();
+}
+
+function closeGearCalcModal() {
+  if (!gearCalcModal) return;
+  gearCalcModal.hidden = true;
+}
+
+function updateGearCalcQuery(patch: Partial<GearCalcQuery>) {
+  gearCalcState = { ...gearCalcState, ...patch };
+  syncGearCalcControlsToDom();
+  renderGearCalcResults();
+  scheduleAutoSave();
+}
+
+btnGearCalcExpand?.addEventListener("click", openGearCalcModal);
+btnCloseGearCalcModal?.addEventListener("click", closeGearCalcModal);
+gearCalcModal?.addEventListener("click", (ev) => {
+  if (ev.target === gearCalcModal) closeGearCalcModal();
+});
+
+[
+  [inputGearCalcTarget, "input"],
+  [inputModalCalcTarget, "input"],
+  [inputGearCalcCenter, "change"],
+  [inputModalCalcCenter, "change"],
+  [inputGearCalcGap, "change"],
+  [inputModalCalcGap, "change"],
+  [inputGearCalcTol, "input"],
+  [inputModalCalcTol, "input"],
+  [inputGearCalcMinPinion, "change"],
+  [inputModalCalcMinPinion, "change"],
+].forEach(([el, evt]) => {
+  (el as HTMLInputElement | null)?.addEventListener(evt as string, () => {
+    const raw = Number.parseFloat((el as HTMLInputElement).value);
+    if (!Number.isFinite(raw)) return;
+    if (el === inputGearCalcTarget || el === inputModalCalcTarget) {
+      updateGearCalcQuery({ target_ratio: raw, show_all: false });
+    } else if (el === inputGearCalcCenter || el === inputModalCalcCenter) {
+      updateGearCalcQuery({ center_distance_mm: raw });
+    } else if (el === inputGearCalcGap || el === inputModalCalcGap) {
+      updateGearCalcQuery({ center_distance_gap_mm: raw });
+    } else if (el === inputGearCalcTol || el === inputModalCalcTol) {
+      updateGearCalcQuery({ tolerance_pct: raw });
+    } else if (el === inputGearCalcMinPinion || el === inputModalCalcMinPinion) {
+      updateGearCalcQuery({ min_pinion_teeth: raw });
+    }
+  });
+});
+
+[selectGearCalcCenterMode, selectModalCalcCenterMode].forEach((el) => {
+  el?.addEventListener("change", () => {
+    updateGearCalcQuery({
+      center_mode: (el.value as GearCenterDistanceMode) || "fixed",
+    });
+  });
+});
+
+[selectGearCalcShiftMode, selectModalCalcShiftMode].forEach((el) => {
+  el?.addEventListener("change", () => {
+    updateGearCalcQuery({
+      shift_mode: (el.value as GearShiftMode) || "profile_fdm",
+    });
+  });
+});
+
+selectGearCalcSort?.addEventListener("change", () => {
+  updateGearCalcQuery({
+    sort_by: (selectGearCalcSort.value as GearCalcSortBy) || "error",
+  });
+});
+
+gearCalcModalTable
+  ?.querySelectorAll<HTMLButtonElement>("button.sort-th-btn")
+  .forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sortKey = (btn.dataset.calcSort as GearCalcSortBy) || "error";
+      updateGearCalcQuery({ sort_by: sortKey });
+    });
+  });
+
+inputGearCalcAutoSyncAero?.addEventListener("change", () => {
+  gearCalcAutoSyncAero = Boolean(inputGearCalcAutoSyncAero.checked);
+});
+
+[btnGearCalcShowAll, btnModalCalcShowAll].forEach((btn) => {
+  btn?.addEventListener("click", () => {
+    updateGearCalcQuery({ show_all: !gearCalcState.show_all });
+  });
+});
+[btnCalcFilterSym, btnModalCalcFilterSym].forEach((btn) => {
+  btn?.addEventListener("click", () => {
+    updateGearCalcQuery({ symmetric_only: !gearCalcState.symmetric_only });
+  });
+});
+[btnCalcFilterZ17, btnModalCalcFilterZ17].forEach((btn) => {
+  btn?.addEventListener("click", () => {
+    updateGearCalcQuery({ no_undercut_only: !gearCalcState.no_undercut_only });
+  });
+});
+[btnCalcFilterPm1, btnModalCalcFilterPm1].forEach((btn) => {
+  btn?.addEventListener("click", () => {
+    updateGearCalcQuery({ allow_z_sum_pm1: !gearCalcState.allow_z_sum_pm1 });
+  });
+});
+btnCalcFilterHunt?.addEventListener("click", () => {
+  updateGearCalcQuery({ hunting_only: !gearCalcState.hunting_only });
+});
+[btnCalcSwapStages, btnModalCalcSwapStages].forEach((btn) => {
+  btn?.addEventListener("click", () => {
+    updateGearCalcQuery({ swap_stages: !gearCalcState.swap_stages });
+  });
+});
+
+btnGearCalcAeroOpt?.addEventListener("click", () => {
+  const targetG =
+    latestMaxOutReport?.opt_gear_ratio ||
+    Number.parseFloat(inputGenGearRatio?.value || "16.0") ||
+    16.0;
+  updateGearCalcQuery({ target_ratio: Number(targetG.toFixed(2)), show_all: false });
+});
+
+btnOpenGearCalcFromAero?.addEventListener("click", () => {
+  const targetG =
+    latestMaxOutReport?.opt_gear_ratio ||
+    Number.parseFloat(inputGenGearRatio?.value || "16.0") ||
+    16.0;
+  setStudioMode("gearbox");
+  gearCalcState = {
+    ...gearCalcState,
+    target_ratio: Number(targetG.toFixed(2)),
+    show_all: false,
+  };
+  syncGearCalcControlsToDom();
+  renderGearCalcResults();
+  btnSelectGearCalc?.click();
 });
 
 btnGearSolveRatio?.addEventListener("click", () => {
@@ -7422,7 +7905,9 @@ renderer.domElement.addEventListener("pointerup", (ev) => {
 });
 
 addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && studioMode === "gearbox" && gearboxInspector?.classList.contains("open")) {
+  if (event.key === "Escape" && gearCalcModal && !gearCalcModal.hidden) {
+    closeGearCalcModal();
+  } else if (event.key === "Escape" && studioMode === "gearbox" && gearboxInspector?.classList.contains("open")) {
     gearboxInspector.classList.remove("open");
     btnToggleGearboxInspector?.classList.remove("active");
     btnToggleGearboxInspector?.setAttribute("aria-pressed", "false");
@@ -7476,6 +7961,8 @@ try {
 
 if (!restoredOnStartup) {
   applyNoseConeConfigToDom(defaultNoseConeConfig());
+  syncGearCalcControlsToDom();
+  renderGearCalcResults();
   syncControlsFromDesign(workingDesign);
   rebuild3D(workingDesign);
   flushAutoSaveNow("Auto-saved");
