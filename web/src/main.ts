@@ -69,6 +69,7 @@ import {
   evaluateWindSpeedCurveAndAep,
   type FabricationSnapshot,
   buildGearboxMeshes,
+  computeGearboxEngravePreview,
   computeGearboxMetrics,
   defaultGearboxConfig,
   defaultGearCalcQuery,
@@ -81,7 +82,9 @@ import {
   type GearExportTarget,
   type GearEngraveFace,
   type GearEngraveLabelStyle,
+  type GearEngraveLayout,
   type GearEngraveMode,
+  type GearEngraveStrokeWeight,
   type GearboxConfig,
   type GearboxCutoutStyle,
   type GearboxLayoutMode,
@@ -797,7 +800,14 @@ const selectGearEngraveMode = document.getElementById("gear-engrave-mode") as HT
 const selectGearEngraveFace = document.getElementById("gear-engrave-face") as HTMLSelectElement | null;
 const inputGearEngraveDepth = document.getElementById("gear-engrave-depth") as HTMLInputElement | null;
 const inputGearEngraveSize = document.getElementById("gear-engrave-size") as HTMLInputElement | null;
+const selectGearEngraveStroke = document.getElementById("gear-engrave-stroke") as HTMLSelectElement | null;
 const selectGearEngraveLabel = document.getElementById("gear-engrave-label") as HTMLSelectElement | null;
+const selectGearEngraveLayout = document.getElementById("gear-engrave-layout") as HTMLSelectElement | null;
+const inputGearEngraveCustom = document.getElementById("gear-engrave-custom") as HTMLInputElement | null;
+const checkGearEngraveG1 = document.getElementById("gear-engrave-g1") as HTMLInputElement | null;
+const checkGearEngraveG2 = document.getElementById("gear-engrave-g2") as HTMLInputElement | null;
+const checkGearEngraveG3 = document.getElementById("gear-engrave-g3") as HTMLInputElement | null;
+const gearEngravePreviewEl = document.getElementById("gear-engrave-preview");
 
 const g1DiaBadge = document.getElementById("g1-dia-badge");
 const inputG1Teeth = document.getElementById("g1-teeth") as HTMLInputElement | null;
@@ -1529,12 +1539,34 @@ function readCurrentGearboxConfig(): GearboxConfig {
       2.5,
       Math.min(12.0, Number.parseFloat(inputGearEngraveSize?.value || "") || (def.engrave_font_size_mm ?? 5.5)),
     ),
-    engrave_label_style:
-      selectGearEngraveLabel?.value === "number"
-        ? "number"
-        : selectGearEngraveLabel?.value === "teeth_module"
-          ? "teeth_module"
-          : "teeth_t",
+    engrave_label_style: (() => {
+      const v = selectGearEngraveLabel?.value;
+      if (
+        v === "full_train_ratio" ||
+        v === "z_sum_ratio" ||
+        v === "teeth_ratio" ||
+        v === "spec_module" ||
+        v === "teeth_module" ||
+        v === "teeth_t" ||
+        v === "number" ||
+        v === "custom"
+      ) {
+        return v;
+      }
+      return def.engrave_label_style ?? "full_train_ratio";
+    })(),
+    engrave_layout:
+      selectGearEngraveLayout?.value === "opposite_pair"
+        ? "opposite_pair"
+        : selectGearEngraveLayout?.value === "curved_arc"
+          ? "curved_arc"
+          : "auto_bridges",
+    engrave_stroke_weight:
+      selectGearEngraveStroke?.value === "bold" ? "bold" : "normal",
+    engrave_custom_text: (inputGearEngraveCustom?.value ?? "").slice(0, 18),
+    engrave_g1: checkGearEngraveG1 ? checkGearEngraveG1.checked : true,
+    engrave_g2: checkGearEngraveG2 ? checkGearEngraveG2.checked : true,
+    engrave_g3: checkGearEngraveG3 ? checkGearEngraveG3.checked : true,
     center_distance_gap_mm: activeGearExtraSpec.center_distance_gap_mm,
     stage1_center_offset_mm: activeGearExtraSpec.stage1_center_offset_mm,
     stage2_center_offset_mm: activeGearExtraSpec.stage2_center_offset_mm,
@@ -1619,12 +1651,27 @@ function applyGearboxConfigToDom(cfg: GearboxConfig) {
   const engraveFace: GearEngraveFace = cfg.engrave_face ?? def.engrave_face ?? "top";
   const engraveDepth = cfg.engrave_depth_mm ?? def.engrave_depth_mm ?? 0.6;
   const engraveSize = cfg.engrave_font_size_mm ?? def.engrave_font_size_mm ?? 5.5;
-  const engraveLabel: GearEngraveLabelStyle = cfg.engrave_label_style ?? def.engrave_label_style ?? "teeth_t";
+  const engraveLabel: GearEngraveLabelStyle =
+    cfg.engrave_label_style ?? def.engrave_label_style ?? "full_train_ratio";
+  const engraveLayout: GearEngraveLayout =
+    cfg.engrave_layout ?? def.engrave_layout ?? "auto_bridges";
+  const engraveStroke: GearEngraveStrokeWeight =
+    cfg.engrave_stroke_weight ?? def.engrave_stroke_weight ?? "normal";
+  const engraveCustom = cfg.engrave_custom_text ?? def.engrave_custom_text ?? "";
+
   if (selectGearEngraveMode) selectGearEngraveMode.value = engraveMode;
   if (selectGearEngraveFace) selectGearEngraveFace.value = engraveFace;
   if (inputGearEngraveDepth) inputGearEngraveDepth.value = String(engraveDepth);
   if (inputGearEngraveSize) inputGearEngraveSize.value = String(engraveSize);
+  if (selectGearEngraveStroke) selectGearEngraveStroke.value = engraveStroke;
   if (selectGearEngraveLabel) selectGearEngraveLabel.value = engraveLabel;
+  if (selectGearEngraveLayout) selectGearEngraveLayout.value = engraveLayout;
+  if (inputGearEngraveCustom && inputGearEngraveCustom.value !== engraveCustom) {
+    inputGearEngraveCustom.value = engraveCustom;
+  }
+  if (checkGearEngraveG1) checkGearEngraveG1.checked = cfg.engrave_g1 !== false;
+  if (checkGearEngraveG2) checkGearEngraveG2.checked = cfg.engrave_g2 !== false;
+  if (checkGearEngraveG3) checkGearEngraveG3.checked = cfg.engrave_g3 !== false;
 
   syncGearPresetButtons({ ...cfg, cutout_style: inferredCutoutStyle, g1_helix_hand: inferredG1Hand });
 }
@@ -1668,7 +1715,36 @@ function updateGearboxPanelUi(): GearboxConfig {
   if (selectGearEngraveFace) selectGearEngraveFace.disabled = engraveDisabled;
   if (inputGearEngraveDepth) inputGearEngraveDepth.disabled = engraveDisabled;
   if (inputGearEngraveSize) inputGearEngraveSize.disabled = engraveDisabled;
+  if (selectGearEngraveStroke) selectGearEngraveStroke.disabled = engraveDisabled;
   if (selectGearEngraveLabel) selectGearEngraveLabel.disabled = engraveDisabled;
+  if (selectGearEngraveLayout) selectGearEngraveLayout.disabled = engraveDisabled;
+  if (inputGearEngraveCustom) inputGearEngraveCustom.disabled = engraveDisabled;
+  if (checkGearEngraveG1) checkGearEngraveG1.disabled = engraveDisabled;
+  if (checkGearEngraveG2) {
+    checkGearEngraveG2.disabled = engraveDisabled || cfg.stage_mode === "direct_1stage";
+  }
+  if (checkGearEngraveG3) checkGearEngraveG3.disabled = engraveDisabled;
+
+  if (gearEngravePreviewEl) {
+    gearEngravePreviewEl.innerHTML = "";
+    if (engraveDisabled) {
+      gearEngravePreviewEl.textContent = "Surface stamping disabled (smooth faces).";
+    } else {
+      const preview = computeGearboxEngravePreview(cfg, m);
+      const rows: Array<[string, string[]]> = [["G1", preview.g1]];
+      if (cfg.stage_mode !== "direct_1stage") rows.push(["G2", preview.g2]);
+      rows.push(["G3", preview.g3]);
+      rows.forEach(([label, slots], idx) => {
+        if (idx > 0) gearEngravePreviewEl.appendChild(document.createElement("br"));
+        const strong = document.createElement("strong");
+        strong.textContent = `${label}: `;
+        gearEngravePreviewEl.appendChild(strong);
+        gearEngravePreviewEl.appendChild(
+          document.createTextNode(slots.length > 0 ? slots.join(" · ") : "Off"),
+        );
+      });
+    }
+  }
   if (g1DiaBadge) {
     const x1Str =
       Math.abs(cfg.g1_profile_shift ?? 0) > 1e-3
@@ -2945,11 +3021,13 @@ function updateAeroPanel(design: Design) {
     }
     kpiPeakCp.textContent = `${bundle.peak_cp.toFixed(2)} @λ${bundle.peak_tsr.toFixed(1)}`;
     kpiPower.textContent = `${bundle.design_point.power_w.toFixed(1)} W`;
-    if (hudCpVal) {
-      hudCpVal.textContent = bundle.design_point.cp.toFixed(2);
-    }
-    if (hudPowerVal) {
-      hudPowerVal.textContent = `${bundle.design_point.power_w.toFixed(0)} W`;
+    if (studioMode === "blade") {
+      if (hudCpVal) {
+        hudCpVal.textContent = bundle.design_point.cp.toFixed(2);
+      }
+      if (hudPowerVal) {
+        hudPowerVal.textContent = `${bundle.design_point.power_w.toFixed(0)} W`;
+      }
     }
     if (miniCpPeak) {
       miniCpPeak.textContent = `Peak ${bundle.peak_cp.toFixed(2)} @ λ${bundle.peak_tsr.toFixed(1)}`;
@@ -4675,6 +4753,12 @@ function applyGearboxPresetAndRefresh(key: GearboxPresetKey) {
     engrave_depth_mm: cur.engrave_depth_mm,
     engrave_font_size_mm: cur.engrave_font_size_mm,
     engrave_label_style: cur.engrave_label_style,
+    engrave_layout: cur.engrave_layout,
+    engrave_stroke_weight: cur.engrave_stroke_weight,
+    engrave_custom_text: cur.engrave_custom_text,
+    engrave_g1: cur.engrave_g1,
+    engrave_g2: cur.engrave_g2,
+    engrave_g3: cur.engrave_g3,
   });
   if (viewMode !== "gearbox") {
     updateGearboxPanelUi();
@@ -4740,13 +4824,30 @@ selectGearStageMode?.addEventListener("change", () => {
   selectGearEngraveFace,
   inputGearEngraveDepth,
   inputGearEngraveSize,
+  selectGearEngraveStroke,
   selectGearEngraveLabel,
+  selectGearEngraveLayout,
+  inputGearEngraveCustom,
+  checkGearEngraveG1,
+  checkGearEngraveG2,
+  checkGearEngraveG3,
 ].forEach((el) => {
   el?.addEventListener("change", () => {
     rebuild3D(workingDesign);
     renderGearCalcResults();
     scheduleAutoSave();
   });
+});
+
+let engraveCustomTimer: ReturnType<typeof setTimeout> | null = null;
+inputGearEngraveCustom?.addEventListener("input", () => {
+  updateGearboxPanelUi();
+  if (engraveCustomTimer !== null) clearTimeout(engraveCustomTimer);
+  engraveCustomTimer = setTimeout(() => {
+    engraveCustomTimer = null;
+    rebuild3D(workingDesign);
+    scheduleAutoSave();
+  }, 220);
 });
 
 function formatGearCalcTierLabel(tier: TwoStageGearCandidate["feasibility"]): string {

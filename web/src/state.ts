@@ -17,18 +17,30 @@ import { defaultNoseConeConfig, type NoseConeConfig } from "./nosecone.ts";
 export * from "./nosecone.ts";
 import {
   applyGearSurfaceEngraving,
+  buildGearEngraveSlotTexts,
+  formatCompactGearRatio,
   formatGearEngraveLabel,
+  sanitizeGearEngraveText,
   type GearEngraveFace,
   type GearEngraveLabelStyle,
+  type GearEngraveLayout,
   type GearEngraveMode,
   type GearEngraveSpec,
+  type GearEngraveStrokeWeight,
+  type GearEngraveTrainContext,
 } from "./gear-engrave.ts";
 export {
+  buildGearEngraveSlotTexts,
+  formatCompactGearRatio,
   formatGearEngraveLabel,
+  sanitizeGearEngraveText,
   type GearEngraveFace,
   type GearEngraveLabelStyle,
+  type GearEngraveLayout,
   type GearEngraveMode,
   type GearEngraveSpec,
+  type GearEngraveStrokeWeight,
+  type GearEngraveTrainContext,
 };
 import { defaultGearCalcQuery, type GearCalcQuery } from "./gear-calc.ts";
 export * from "./gear-calc.ts";
@@ -4741,12 +4753,18 @@ export interface GearboxConfig {
   g3_boss_diameter_mm?: number;
   g3_helix_hand?: 1 | -1; // -1 = Left Hand (LH -β, Gear4 default for 2-stage), 1 = Right Hand (RH +β)
 
-  // Surface Engraving (Teeth-number stamp on gear surfaces)
+  // Surface Engraving (Teeth, Gear Ratio, Full Z1+Z2 Stage Pairs & Custom Tag)
   engrave_mode?: GearEngraveMode; // "engrave" (recessed), "emboss" (raised), or "off"
   engrave_face?: GearEngraveFace; // "top", "bottom", or "both"
   engrave_depth_mm?: number; // Engraving / emboss relief depth in mm (default 0.6)
   engrave_font_size_mm?: number; // Target character height in mm (auto-clamped to web width)
-  engrave_label_style?: GearEngraveLabelStyle; // "teeth_t" (60T), "number" (60), or "teeth_module" (60T M1.25)
+  engrave_label_style?: GearEngraveLabelStyle; // Default "full_train_ratio"
+  engrave_layout?: GearEngraveLayout; // "auto_bridges" | "opposite_pair" | "curved_arc"
+  engrave_stroke_weight?: GearEngraveStrokeWeight; // "normal" | "bold"
+  engrave_custom_text?: string; // Optional user tag (<= 18 chars)
+  engrave_g1?: boolean; // Stamp Gear 1 (default true)
+  engrave_g2?: boolean; // Stamp Gear 2 (default true)
+  engrave_g3?: boolean; // Stamp Gear 3 (default true)
 
   // ISO 21771 Profile Shift & Working Center-Distance Gap (from 2-Stage Gear Calculator)
   center_distance_gap_mm?: number;
@@ -4850,7 +4868,13 @@ const GEAR4_25_SPEC: GearboxConfig = {
   engrave_face: "top",
   engrave_depth_mm: 0.6,
   engrave_font_size_mm: 5.5,
-  engrave_label_style: "teeth_t",
+  engrave_label_style: "full_train_ratio",
+  engrave_layout: "auto_bridges",
+  engrave_stroke_weight: "normal",
+  engrave_custom_text: "",
+  engrave_g1: true,
+  engrave_g2: true,
+  engrave_g3: true,
 };
 
 /**
@@ -4914,7 +4938,13 @@ export const GEARBOX_PRESETS: Record<GearboxPresetKey, GearboxConfig> = {
     engrave_face: "top",
     engrave_depth_mm: 0.6,
     engrave_font_size_mm: 5.5,
-    engrave_label_style: "teeth_t",
+    engrave_label_style: "full_train_ratio",
+    engrave_layout: "auto_bridges",
+    engrave_stroke_weight: "normal",
+    engrave_custom_text: "",
+    engrave_g1: true,
+    engrave_g2: true,
+    engrave_g3: true,
   },
 };
 
@@ -5809,6 +5839,70 @@ function buildSteppedRotorHubBossMesh(opts: {
 }
 
 /**
+ * Computes the exact surface engraving bridge/arc strings that will be stamped onto
+ * G1, G2, and G3 for the given GearboxConfig, matching `buildGearboxMeshes` 1:1.
+ */
+export function computeGearboxEngravePreview(
+  cfg: GearboxConfig,
+  precomputedMetrics?: GearboxMetrics,
+): { g1: string[]; g2: string[]; g3: string[] } {
+  const mode: GearEngraveMode = cfg.engrave_mode ?? "engrave";
+  if (mode === "off") return { g1: [], g2: [], g3: [] };
+
+  const metrics = precomputedMetrics ?? computeGearboxMetrics(cfg);
+  const style: GearEngraveLabelStyle = cfg.engrave_label_style ?? "full_train_ratio";
+  const stageMode: "compound_2stage" | "direct_1stage" =
+    cfg.stage_mode === "direct_1stage" ? "direct_1stage" : "compound_2stage";
+  const z1 = Math.max(10, Math.round(cfg.g1_teeth || 60));
+  const z2w = Math.max(10, Math.round(cfg.g2_wheel_teeth || 56));
+  const z2p = Math.max(8, Math.round(cfg.g2_pinion_teeth || 15));
+  const z3 = Math.max(8, Math.round(cfg.g3_teeth || 20));
+  const exactStage1 =
+    stageMode === "direct_1stage"
+      ? z1 / z3
+      : cfg.stage_mode === "compound_2stage"
+        ? z1 / z2p
+        : z1 / z2w;
+  const exactStage2 = stageMode === "direct_1stage" ? 1.0 : z2w / z3;
+  const exactTotal = exactStage1 * exactStage2;
+  const g1HelixHand: 1 | -1 = cfg.g1_helix_hand === 1 ? 1 : -1;
+  const g2HelixHand: 1 | -1 = g1HelixHand === 1 ? -1 : 1;
+  const g3HelixHand: 1 | -1 =
+    stageMode === "direct_1stage" ? g2HelixHand : cfg.g3_helix_hand === 1 ? 1 : -1;
+
+  const baseCtx = {
+    stageMode,
+    z1,
+    z2p,
+    z2w,
+    z3,
+    totalRatio: exactTotal,
+    stage1Ratio: exactStage1,
+    stage2Ratio: exactStage2,
+    moduleMm: cfg.module_mm,
+    helixAngleDeg: cfg.helix_angle_deg,
+    centerDist12Mm: metrics.center_distance_12_mm,
+    centerDist23Mm: metrics.center_distance_23_mm,
+    customText: cfg.engrave_custom_text,
+  };
+
+  return {
+    g1:
+      cfg.engrave_g1 !== false
+        ? buildGearEngraveSlotTexts(style, { ...baseCtx, gearIndex: 1, helixHand: g1HelixHand })
+        : [],
+    g2:
+      stageMode !== "direct_1stage" && cfg.engrave_g2 !== false
+        ? buildGearEngraveSlotTexts(style, { ...baseCtx, gearIndex: 2, helixHand: g2HelixHand })
+        : [],
+    g3:
+      cfg.engrave_g3 !== false
+        ? buildGearEngraveSlotTexts(style, { ...baseCtx, gearIndex: 3, helixHand: g3HelixHand })
+        : [],
+  };
+}
+
+/**
  * Builds all 3 gears (with distinct submeshes matching the Reference CAD colors:
  * Mint spoked gear + Orange stepped hub, Purple wheel + Lime-green coaxial pinion,
  * and Slate-grey generator pinion) positioned for either `side_by_side` or `meshed` view.
@@ -5907,19 +6001,27 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
   const engraveFace: GearEngraveFace = cfg.engrave_face ?? "top";
   const engraveDepth = Math.max(0.15, Math.min(2.5, cfg.engrave_depth_mm ?? 0.6));
   const engraveFontSize = Math.max(2.0, Math.min(16.0, cfg.engrave_font_size_mm ?? 5.5));
-  const engraveLabelStyle: GearEngraveLabelStyle = cfg.engrave_label_style ?? "teeth_t";
+  const engraveLayout: GearEngraveLayout = cfg.engrave_layout ?? "auto_bridges";
+  const engraveStrokeWeight: GearEngraveStrokeWeight = cfg.engrave_stroke_weight ?? "normal";
+  const engraveSlots = computeGearboxEngravePreview(cfg, metrics);
 
   const maybeEngraveSubMesh = (
     sub: GearSubMesh,
-    spec: Omit<GearEngraveSpec, "mode" | "face" | "depthMm" | "fontSizeMm">,
+    spec: Omit<
+      GearEngraveSpec,
+      "mode" | "face" | "depthMm" | "fontSizeMm" | "layout" | "strokeWeight" | "text"
+    >,
   ): GearSubMesh => {
-    if (engraveMode === "off") return sub;
+    if (engraveMode === "off" || !spec.slotTexts || spec.slotTexts.length === 0) return sub;
     const res = applyGearSurfaceEngraving(sub.positions, sub.indices, {
       ...spec,
+      text: spec.slotTexts[0]!,
       mode: engraveMode,
       face: engraveFace,
       depthMm: engraveDepth,
       fontSizeMm: engraveFontSize,
+      layout: engraveLayout,
+      strokeWeight: engraveStrokeWeight,
     });
     if (!res) return sub;
     sub.positions = res.positions;
@@ -5978,7 +6080,7 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       spin_ratio: 1.0,
     }),
     {
-      text: formatGearEngraveLabel(engraveLabelStyle, z1, cfg.module_mm),
+      slotTexts: engraveSlots.g1,
       zBotMm: 0,
       zTopMm: cfg.g1_face_width_mm,
       innerRadiusMm: Math.max(hubOuterR, g1MaxBossBaseR ?? hubOuterR) + 0.6,
@@ -6076,7 +6178,7 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
         spin_ratio: g2SpinRatio,
       }),
       {
-        text: formatGearEngraveLabel(engraveLabelStyle, z2w, cfg.module_mm, z2p),
+        slotTexts: engraveSlots.g2,
         zBotMm: 0,
         zTopMm: cfg.g2_wheel_face_mm,
         innerRadiusMm: g2HubOuterR + 0.6,
@@ -6205,11 +6307,8 @@ export function buildGearboxMeshes(cfg: GearboxConfig): GearboxMeshBundle {
       spin_ratio: g3SpinRatio,
     }),
     {
-      text: formatGearEngraveLabel(
-        engraveLabelStyle === "teeth_module" ? "teeth_t" : engraveLabelStyle,
-        z3,
-        cfg.module_mm,
-      ),
+      slotTexts: engraveSlots.g3,
+      isSmallPinion: true,
       zBotMm: 0,
       zTopMm: cfg.g3_face_width_mm,
       innerRadiusMm: g3BossR + 0.35,

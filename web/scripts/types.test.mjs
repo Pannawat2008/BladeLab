@@ -71,7 +71,11 @@ import {
   computeGearboxMetrics,
   solveGearTeethForTargetRatio,
   buildGearboxMeshes,
+  buildGearEngraveSlotTexts,
+  computeGearboxEngravePreview,
   exportGearStlBytes,
+  formatCompactGearRatio,
+  sanitizeGearEngraveText,
   defaultNoseConeConfig,
   initNoseConeKernel,
   computeNoseConeMetrics,
@@ -2885,6 +2889,111 @@ test("Gearbox Surface Teeth-Number Engraving & Embossing via Manifold-3D CSG (T-
     "solid_web_engrave",
   );
 
+  // New defaults & expanded Full Train + Ratio / Z1+Z2=Sum / Layouts / Bold Stroke / Toggles
+  assert.equal(baseCfg.engrave_label_style, "full_train_ratio");
+  assert.equal(baseCfg.engrave_layout, "auto_bridges");
+  assert.equal(baseCfg.engrave_stroke_weight, "normal");
+  assert.equal(formatCompactGearRatio(25.0), "25:1");
+  assert.equal(formatCompactGearRatio(11.2), "11.2:1");
+  assert.equal(formatCompactGearRatio(15.885), "15.89:1");
+  assert.equal(sanitizeGearEngraveText("kidwind × v3 10°!!"), "KIDWIND X V3 10D");
+
+  const trainCtx = {
+    gearIndex: 1,
+    stageMode: "compound_2stage",
+    z1: 56,
+    z2p: 16,
+    z2w: 59,
+    z3: 13,
+    totalRatio: (56 / 16) * (59 / 13),
+    stage1Ratio: 56 / 16,
+    stage2Ratio: 59 / 13,
+    moduleMm: 1.25,
+    helixAngleDeg: 10,
+    helixHand: -1,
+    centerDist12Mm: 45.4,
+    centerDist23Mm: 45.4,
+  };
+  assert.deepEqual(buildGearEngraveSlotTexts("full_train_ratio", trainCtx), [
+    "56T",
+    "15.88:1",
+    "56+16",
+    "59+13",
+  ]);
+  assert.deepEqual(buildGearEngraveSlotTexts("z_sum_ratio", { ...trainCtx, gearIndex: 2 }), [
+    "59/16T",
+    "15.88:1",
+    "56+16=72",
+    "59+13=72",
+  ]);
+  assert.deepEqual(buildGearEngraveSlotTexts("spec_module", trainCtx), [
+    "56T",
+    "15.88:1",
+    "M1.25 A45.4",
+    "LH 10D",
+  ]);
+  assert.deepEqual(buildGearEngraveSlotTexts("custom", { ...trainCtx, customText: "kidwind v3" }), [
+    "56T",
+    "KIDWIND V3",
+    "15.88:1",
+    "56+16",
+  ]);
+
+  const calcPreview = computeGearboxEngravePreview({
+    ...baseCfg,
+    g1_teeth: 56,
+    g2_pinion_teeth: 16,
+    g2_wheel_teeth: 59,
+    g3_teeth: 13,
+    stage1_center_offset_mm: 0.4,
+    stage2_center_offset_mm: 0.4,
+    engrave_label_style: "z_sum_ratio",
+  });
+  assert.deepEqual(calcPreview.g1, ["56T", "15.88:1", "56+16=72", "59+13=72"]);
+  assert.deepEqual(calcPreview.g2, ["59/16T", "15.88:1", "56+16=72", "59+13=72"]);
+  assert.deepEqual(calcPreview.g3, ["13T", "15.88:1"]);
+
+  // Watertightness across expanded presets, layouts (opposite_pair, curved_arc), bold stroke & 3-hole
+  for (const [label, variantCfg] of [
+    ["z_sum_ratio", { ...baseCfg, g1_teeth: 56, g2_pinion_teeth: 16, g2_wheel_teeth: 59, g3_teeth: 13, engrave_label_style: "z_sum_ratio" }],
+    ["teeth_ratio", { ...baseCfg, engrave_label_style: "teeth_ratio" }],
+    ["spec_module", { ...baseCfg, engrave_label_style: "spec_module" }],
+    ["custom_emboss", { ...baseCfg, engrave_label_style: "custom", engrave_custom_text: "KIDWIND V3", engrave_mode: "emboss" }],
+    ["opposite_pair", { ...baseCfg, engrave_label_style: "z_sum_ratio", engrave_layout: "opposite_pair" }],
+    ["curved_arc_4hole", { ...baseCfg, engrave_label_style: "full_train_ratio", engrave_layout: "curved_arc" }],
+    ["curved_arc_3hole", { ...baseCfg, g1_spokes: 3, g2_spokes: 3, engrave_label_style: "z_sum_ratio", engrave_layout: "curved_arc" }],
+    ["bold_stroke", { ...baseCfg, engrave_stroke_weight: "bold", engrave_label_style: "full_train_ratio" }],
+  ]) {
+    assertWatertightGearBundle(buildGearboxMeshes(variantCfg), label);
+  }
+
+  // Bold stroke removes strictly more material than Normal stroke on recessed G1
+  const boldBundle = buildGearboxMeshes({ ...baseCfg, engrave_stroke_weight: "bold" });
+  const mG1Normal = measureMesh(
+    engTopBundle.submeshes.find((s) => s.id === "gear1-rim").positions,
+    engTopBundle.submeshes.find((s) => s.id === "gear1-rim").indices,
+  );
+  const mG1Bold = measureMesh(
+    boldBundle.submeshes.find((s) => s.id === "gear1-rim").positions,
+    boldBundle.submeshes.find((s) => s.id === "gear1-rim").indices,
+  );
+  assert.ok(
+    mG1Bold.volume < mG1Normal.volume,
+    `Bold engrave G1 volume (${mG1Bold.volume.toFixed(2)}) must be < Normal (${mG1Normal.volume.toFixed(2)})`,
+  );
+
+  // Per-gear toggle: engrave_g3: false keeps G3 pinion identical to engrave_mode: "off"
+  const noG3Bundle = buildGearboxMeshes({ ...baseCfg, engrave_g3: false });
+  const mG3Off = measureMesh(
+    offBundle.submeshes.find((s) => s.id === "gear3-pinion").positions,
+    offBundle.submeshes.find((s) => s.id === "gear3-pinion").indices,
+  );
+  const mG3Skip = measureMesh(
+    noG3Bundle.submeshes.find((s) => s.id === "gear3-pinion").positions,
+    noG3Bundle.submeshes.find((s) => s.id === "gear3-pinion").indices,
+  );
+  assert.ok(Math.abs(mG3Skip.volume - mG3Off.volume) < 1e-4, "engrave_g3: false must leave G3 unengraved");
+
   // Label style and teeth count changes produce distinct geometry
   const numOnlyBundle = buildGearboxMeshes({ ...baseCfg, engrave_label_style: "number" });
   const modLabelBundle = buildGearboxMeshes({ ...baseCfg, engrave_label_style: "teeth_module" });
@@ -2922,7 +3031,13 @@ test("Gearbox Surface Teeth-Number Engraving & Embossing via Manifold-3D CSG (T-
       engrave_face: "both",
       engrave_depth_mm: 0.8,
       engrave_font_size_mm: 6.0,
-      engrave_label_style: "teeth_module",
+      engrave_label_style: "z_sum_ratio",
+      engrave_layout: "curved_arc",
+      engrave_stroke_weight: "bold",
+      engrave_custom_text: "KIDWIND V3",
+      engrave_g1: true,
+      engrave_g2: false,
+      engrave_g3: true,
     },
   });
   const parsed = parseLoadedProjectJson(JSON.stringify(snap));
@@ -2930,7 +3045,13 @@ test("Gearbox Surface Teeth-Number Engraving & Embossing via Manifold-3D CSG (T-
   assert.equal(parsed.workbench.gearbox?.engrave_face, "both");
   assert.equal(parsed.workbench.gearbox?.engrave_depth_mm, 0.8);
   assert.equal(parsed.workbench.gearbox?.engrave_font_size_mm, 6.0);
-  assert.equal(parsed.workbench.gearbox?.engrave_label_style, "teeth_module");
+  assert.equal(parsed.workbench.gearbox?.engrave_label_style, "z_sum_ratio");
+  assert.equal(parsed.workbench.gearbox?.engrave_layout, "curved_arc");
+  assert.equal(parsed.workbench.gearbox?.engrave_stroke_weight, "bold");
+  assert.equal(parsed.workbench.gearbox?.engrave_custom_text, "KIDWIND V3");
+  assert.equal(parsed.workbench.gearbox?.engrave_g1, true);
+  assert.equal(parsed.workbench.gearbox?.engrave_g2, false);
+  assert.equal(parsed.workbench.gearbox?.engrave_g3, true);
 
   const html = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
   for (const id of [
@@ -2939,7 +3060,14 @@ test("Gearbox Surface Teeth-Number Engraving & Embossing via Manifold-3D CSG (T-
     'id="gear-engrave-face"',
     'id="gear-engrave-depth"',
     'id="gear-engrave-size"',
+    'id="gear-engrave-stroke"',
     'id="gear-engrave-label"',
+    'id="gear-engrave-layout"',
+    'id="gear-engrave-custom"',
+    'id="gear-engrave-g1"',
+    'id="gear-engrave-g2"',
+    'id="gear-engrave-g3"',
+    'id="gear-engrave-preview"',
   ]) {
     assert.ok(html.includes(id), `Missing Gearbox engraving control ${id}`);
   }
