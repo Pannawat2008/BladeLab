@@ -175,6 +175,7 @@ import {
   type BladeLabGistSummary,
 } from "./gist";
 import type { AirfoilSpec, BezierControlPoint, Design } from "./types/blade-model";
+import { initDeviceStudio, type DeviceStudioHandle } from "./device-ui";
 
 // ---- wasm bootstrap ----
 await Promise.all([init(wasmUrl), initNoseConeKernel(manifoldWasmUrl)]);
@@ -247,7 +248,7 @@ let grid: THREE.GridHelper = new THREE.GridHelper(1800, 36, 0xc6cfdc, 0xdfe5ee);
 grid.position.y = -120;
 scene.add(grid);
 
-type WorkspaceKey = "setup" | "shape" | "analyze" | "build" | "nose" | "gearbox";
+type WorkspaceKey = "setup" | "shape" | "analyze" | "build" | "nose" | "gearbox" | "device";
 
 let activeUiStyle: UiStyleMode =
   typeof localStorage !== "undefined" && localStorage.getItem(UI_STYLE_STORAGE_KEY) === "dark"
@@ -4226,6 +4227,8 @@ function setViewportMode(nextMode: "single" | "rotor" | "gearbox") {
 
 const panelEl = document.getElementById("panel");
 const aeroDockEl = document.getElementById("aero-dock");
+const deviceInspectorEl = document.getElementById("device-inspector");
+const deviceStageEl = document.getElementById("device-stage");
 const btnZen3d = document.getElementById("btn-zen-3d") as HTMLButtonElement | null;
 const panelScrollContainer = document.getElementById("panel-scroll-container");
 const aeroScrollContainer = document.getElementById("aero-scroll-container");
@@ -4244,6 +4247,7 @@ function syncDockAccessibilityState() {
   const isAeroActive = activeWorkspace === "analyze";
   const isNoseActive = activeWorkspace === "nose";
   const isGearActive = activeWorkspace === "gearbox";
+  const isDeviceActive = activeWorkspace === "device";
 
   const panelHidden = !isPanelActive || inspectorHidden;
   if (panelEl) {
@@ -4267,6 +4271,17 @@ function syncDockAccessibilityState() {
   if (gearboxInspector) {
     (gearboxInspector as any).inert = gearHidden;
     gearboxInspector.setAttribute("aria-hidden", String(gearHidden));
+  }
+
+  const deviceInspHidden = !isDeviceActive || inspectorHidden;
+  if (deviceInspectorEl) {
+    (deviceInspectorEl as any).inert = deviceInspHidden;
+    deviceInspectorEl.setAttribute("aria-hidden", String(deviceInspHidden));
+  }
+  const deviceStageHidden = !isDeviceActive || (isMobileLayout && mobilePane === "tools");
+  if (deviceStageEl) {
+    (deviceStageEl as any).inert = deviceStageHidden;
+    deviceStageEl.setAttribute("aria-hidden", String(deviceStageHidden));
   }
 }
 
@@ -4421,7 +4436,10 @@ const WORKSPACE_BREADCRUMBS: Record<WorkspaceKey, string> = {
   build: "Blade / Build",
   nose: "Nose Cone",
   gearbox: "Gearbox",
+  device: "Printer / Device",
 };
+
+let deviceStudio: DeviceStudioHandle | null = null;
 
 function setActiveWorkspace(ws: WorkspaceKey) {
   const prevStudioMode = studioMode;
@@ -4450,6 +4468,12 @@ function setActiveWorkspace(ws: WorkspaceKey) {
   }
   if (!isBladePeekable) {
     toggleMiniCpPopover(false);
+  }
+
+  if (ws === "device") {
+    deviceStudio?.setActive(true);
+  } else {
+    deviceStudio?.setActive(false);
   }
 
   if (ws === "setup" || ws === "shape" || ws === "analyze" || ws === "build") {
@@ -4490,7 +4514,7 @@ function setActiveWorkspace(ws: WorkspaceKey) {
     btnViewGearbox?.setAttribute("aria-pressed", "false");
     frameNoseCamera(activeNoseView);
     rebuild3D(workingDesign);
-  } else {
+  } else if (ws === "gearbox") {
     studioMode = "gearbox";
     document.body.classList.add("studio-gearbox-mode");
     document.body.classList.remove("studio-nose-mode");
@@ -7550,6 +7574,7 @@ function applyUiStyle(
   applySceneTheme(style);
   updateCameraViewportOffset();
   syncDockAccessibilityState();
+  deviceStudio?.setTheme(style);
 
   if (options.rerender !== false) {
     rebuild3D(workingDesign);
@@ -7635,6 +7660,10 @@ addEventListener("keydown", (event) => {
 // ---- render loop ----
 let lastFrameTime = performance.now();
 renderer.setAnimationLoop((now) => {
+  if (activeWorkspace === "device") {
+    lastFrameTime = now;
+    return;
+  }
   const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
   lastFrameTime = now;
 
@@ -7753,6 +7782,89 @@ addEventListener("resize", () => {
 
 addEventListener("beforeunload", () => {
   flushAutoSaveNow("Auto-saved");
+});
+
+deviceStudio = initDeviceStudio({
+  getTheme: () => activeUiStyle,
+  onToast: (message, isError = false) => {
+    exportStatus.textContent = message;
+    if (isError) {
+      errorBanner.textContent = message;
+      errorBanner.style.display = "block";
+      setTimeout(() => {
+        if (errorBanner.textContent === message) errorBanner.style.display = "none";
+      }, 4500);
+    }
+  },
+  onSyncPrinterToBuildFit: (limits) => {
+    const matchedPreset = (Object.keys(PRINTER_PRESETS) as PrinterPresetKey[]).find((k) => {
+      if (k === "custom") return false;
+      const spec = PRINTER_PRESETS[k];
+      return (
+        Math.abs(spec.bed_x_mm - limits.bed_x_mm) < 1 &&
+        Math.abs(spec.bed_y_mm - limits.bed_y_mm) < 1 &&
+        Math.abs(spec.max_z_mm - limits.max_z_mm) < 1
+      );
+    });
+    selectPrinterPreset.value = matchedPreset || "custom";
+    inputPrinterMaxZ.value = String(Math.round(limits.max_z_mm));
+    const minRecommendedTe = Math.max(0.4, Number((limits.nozzle_diameter_mm * 2).toFixed(2)));
+    if (inputMfgMinTe && (workingDesign.manufacturing?.min_trailing_edge_mm ?? 0.8) < minRecommendedTe) {
+      inputMfgMinTe.value = String(minRecommendedTe);
+      commitDesign(updateMinTrailingEdgeMm(workingDesign, minRecommendedTe));
+    } else {
+      updatePrinterFitStatus(workingDesign);
+      scheduleAutoSave();
+    }
+    exportStatus.textContent = `Synced ${limits.name}: ${limits.bed_x_mm}×${limits.bed_y_mm}×${limits.max_z_mm} mm (Ø${limits.nozzle_diameter_mm.toFixed(2)} mm)`;
+  },
+  onGetPrintableBytes: (target) => {
+    if (target === "nose_stl") {
+      const cfg = readCurrentNoseConeConfig();
+      const bladeMeshInput = buildNoseBladeMeshInputForConfig(workingDesign, cfg);
+      const bladeCtx = getNoseConeBladeContext(workingDesign, bladeMeshInput);
+      return {
+        bytes: exportNoseConeStlBytes(cfg, bladeCtx, "cone"),
+        filename: `bladelab-nosecone-${cfg.aero_profile}-${cfg.wrap_style}.stl`,
+      };
+    }
+    if (target === "gearbox_stl") {
+      const cfg = readCurrentGearboxConfig();
+      return {
+        bytes: exportGearStlBytes(cfg, "all"),
+        filename: `bladelab-gearbox-${cfg.g1_teeth}T.stl`,
+      };
+    }
+    const fabJson = buildFabricationOverridesJson();
+    if (target === "blade_3mf") {
+      const bytes =
+        fabJson === "{}"
+          ? export_3mf_bytes(JSON.stringify(workingDesign))
+          : export_fabricated_3mf_bytes(JSON.stringify(workingDesign), fabJson);
+      return {
+        bytes,
+        filename: `bladelab-R${workingDesign.rotor.radius_mm}-blade.3mf`,
+      };
+    }
+    const winglet = readCurrentWingletConfig();
+    const bytes = winglet.enabled
+      ? buildFreshWingletStlBytes(workingDesign, winglet)
+      : fabJson === "{}"
+        ? export_stl_bytes(JSON.stringify(workingDesign))
+        : export_fabricated_stl_bytes(JSON.stringify(workingDesign), fabJson);
+    return {
+      bytes,
+      filename: `bladelab-R${workingDesign.rotor.radius_mm}-blade.stl`,
+    };
+  },
+  onTriggerDownloadExport: (target) => {
+    if (target === "blade_stl") void handleExportPrintableBlade("stl");
+    else if (target === "blade_3mf") void handleExportPrintableBlade("3mf");
+    else if (target === "split_stl") handleExportSplitAllStl();
+    else if (target === "split_3mf") handleExportSplitAll3mf();
+    else if (target === "nose_stl") exportNoseConeTargetStl("cone");
+    else if (target === "gearbox_stl") exportGearboxTargetStl("all");
+  },
 });
 
 applyUiStyle(activeUiStyle, { persist: false, rerender: false });

@@ -87,7 +87,38 @@ import {
   snapSpanRatioToGrid,
   renderSectionStackSvgMarkup,
   UI_STYLE_STORAGE_KEY,
+  PRINTER_PRESETS,
 } from "../src/state.ts";
+import {
+  buildBridgeLauncherBat,
+  buildBridgeLauncherSh,
+  buildCameraResolvedUrl,
+  buildCloudflaredSnippet,
+  buildCrealityUploadUrl,
+  buildCrealityWsUrl,
+  buildEmbeddedWebUiUrl,
+  buildMoonrakerCorsSnippet,
+  buildMoonrakerHttpUrl,
+  buildMoonrakerWsUrl,
+  buildTailscaleSnippet,
+  createBlankPrinterProfile,
+  defaultPrinterProfiles,
+  diagnoseConnectionSafety,
+  parsePrinterHostPort,
+} from "../src/printer-types.ts";
+import {
+  CrealityStockAdapter,
+  DemoPrinterAdapter,
+  MoonrakerAdapter,
+} from "../src/printer-client.ts";
+import {
+  buildBedMeshThreeGeometry,
+  inspectThermalChartAtX,
+  renderBedMesh2DSvg,
+  renderDemoWebcamSvg,
+  renderExcludeObjectSvg,
+  renderThermalChartSvg,
+} from "../src/printer-charts.ts";
 import {
   BLADELAB_GIST_FILENAME,
   BLADELAB_GIST_PREFIX,
@@ -3517,4 +3548,283 @@ test("2-Stage Gear Ratio Calculator & ISO 21771 Profile Shift Engine (T-105)", a
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing calculator DOM id="${id}"`);
   }
+});
+
+test("Klipper & Creality Device Studio: presets, safety diagnosis, URL builders, charts & protocol adapters", async () => {
+  // 1. Creality printer presets in state.ts and index.html
+  for (const key of ["creality_k1", "creality_k1_max", "creality_k2_plus", "creality_v3_ke"]) {
+    assert.ok(PRINTER_PRESETS[key], `Missing PRINTER_PRESETS.${key}`);
+  }
+  assert.equal(PRINTER_PRESETS.creality_k1_max.max_z_mm, 300);
+
+  // 2. Host parsing, Mixed-Content diagnosis, URL builders & setup generators
+  assert.deepEqual(parsePrinterHostPort("https://k1max.example.com:8443/"), {
+    host: "k1max.example.com",
+    port: 8443,
+    use_tls: true,
+  });
+  assert.deepEqual(parsePrinterHostPort("192.168.1.50:7125"), {
+    host: "192.168.1.50",
+    port: 7125,
+    use_tls: false,
+  });
+
+  const demoProf = defaultPrinterProfiles()[0];
+  assert.equal(demoProf.protocol, "demo");
+  assert.equal(diagnoseConnectionSafety("https:", demoProf, "http://127.0.0.1:7135").status, "ok");
+
+  const directHttp = createBlankPrinterProfile("moonraker", {
+    connection_mode: "direct",
+    use_tls: false,
+    host: "192.168.1.50",
+  });
+  assert.equal(diagnoseConnectionSafety("https:", directHttp, "http://127.0.0.1:7135").status, "blocked");
+  assert.equal(
+    diagnoseConnectionSafety("https:", { ...directHttp, use_tls: true, port: 443 }, "http://127.0.0.1:7135").status,
+    "ok",
+  );
+  assert.equal(
+    diagnoseConnectionSafety("https:", { ...directHttp, connection_mode: "bridge" }, "http://127.0.0.1:7135").status,
+    "ok",
+  );
+
+  const stockCreality = createBlankPrinterProfile("creality_stock", {
+    connection_mode: "bridge",
+    host: "192.168.1.88",
+    port: 9999,
+  });
+  const bridge = { url: "http://127.0.0.1:7135", token: "tok123" };
+  assert.ok(buildMoonrakerHttpUrl({ ...directHttp, connection_mode: "bridge" }, bridge, "/server/info").includes("/bridge/moonraker/http"));
+  assert.ok(buildMoonrakerWsUrl({ ...directHttp, connection_mode: "bridge" }, bridge, "ot1").includes("bridge_token=tok123"));
+  assert.ok(buildCrealityWsUrl(stockCreality, bridge).includes("/bridge/creality/ws"));
+  assert.ok(buildCrealityUploadUrl(stockCreality, bridge, "blade.gcode").includes("filename=blade.gcode"));
+  assert.ok(buildCameraResolvedUrl(stockCreality, bridge).includes("/bridge/camera?url="));
+  assert.ok(buildEmbeddedWebUiUrl(stockCreality, bridge).includes("/bridge/ui/192.168.1.88/80/"));
+
+  assert.ok(buildMoonrakerCorsSnippet().includes("https://pannawat2008.github.io"));
+  assert.ok(buildCloudflaredSnippet().includes("cloudflared tunnel --url"));
+  assert.ok(buildTailscaleSnippet(7125).includes("tailscale serve --bg 7125"));
+  assert.ok(buildBridgeLauncherBat(7135, "abc").includes("--token \"abc\""));
+  assert.ok(buildBridgeLauncherSh(7135, "abc").includes("--token 'abc'"));
+
+  // 3. Mocked MoonrakerAdapter protocol test
+  class MockWs {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.sent = [];
+      this.onopen = null;
+      this.onclose = null;
+      this.onerror = null;
+      this.onmessage = null;
+      queueMicrotask(() => this.onopen?.({}));
+    }
+    send(raw) {
+      this.sent.push(raw);
+      const req = JSON.parse(raw);
+      if (req.method === "server.info") {
+        this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { klippy_state: "ready" } }) });
+      } else if (req.method === "printer.info") {
+        this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { hostname: "k1max-klipper", software_version: "v0.12" } }) });
+      } else if (req.method === "printer.objects.list") {
+        this.onmessage?.({
+          data: JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: {
+              objects: [
+                "extruder",
+                "heater_bed",
+                "fan",
+                "fan_generic fan2",
+                "output_pin LED",
+                "gcode_macro START_PRINT",
+                "bed_mesh",
+                "exclude_object",
+              ],
+            },
+          }),
+        });
+      } else if (req.method === "printer.objects.subscribe") {
+        this.onmessage?.({
+          data: JSON.stringify({
+            jsonrpc: "2.0",
+            id: req.id,
+            result: {
+              status: {
+                extruder: { temperature: 214.8, target: 215, power: 0.5 },
+                heater_bed: { temperature: 60.1, target: 60, power: 0.2 },
+                fan: { speed: 0.8 },
+                "fan_generic fan2": { speed: 0.65 },
+                "output_pin LED": { value: 1 },
+                bed_mesh: {
+                  profile_name: "default",
+                  mesh_min: [10, 10],
+                  mesh_max: [290, 290],
+                  probed_matrix: [
+                    [0.01, 0.02],
+                    [-0.02, 0.03],
+                  ],
+                },
+                exclude_object: {
+                  objects: [{ name: "part_a", center: [100, 100], polygon: [[80, 80], [120, 80], [120, 120], [80, 120]] }],
+                  excluded_objects: [],
+                  current_object: "part_a",
+                },
+                configfile: {
+                  settings: {
+                    stepper_x: { position_max: 300 },
+                    stepper_y: { position_max: 300 },
+                    stepper_z: { position_max: 300 },
+                    extruder: { nozzle_diameter: 0.4 },
+                  },
+                },
+              },
+            },
+          }),
+        });
+      } else if (req.method === "server.files.list") {
+        this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: req.id, result: [] }) });
+      } else {
+        this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} }) });
+      }
+    }
+    close() {
+      this.onclose?.({ code: 1000 });
+    }
+  }
+
+  let mTelem = null;
+  let mConsole = [];
+  const mAdapter = new MoonrakerAdapter(
+    { ...directHttp, connection_mode: "bridge" },
+    bridge,
+    {
+      onTelemetry: (t) => { mTelem = t; },
+      onConsoleLine: (l) => { mConsole.push(l); },
+    },
+    {
+      WebSocketCtor: MockWs,
+      fetchFn: async () => new Response(JSON.stringify({ result: "tok" }), { status: 200 }),
+    },
+  );
+  await mAdapter.connect();
+  assert.equal(mTelem.connection_state, "connected");
+  assert.equal(mTelem.extruder.actual, 214.8);
+  assert.equal(mTelem.fans.aux?.speed, 0.65);
+  assert.equal(mTelem.outputs.case_led?.value, 1);
+  assert.deepEqual(mTelem.macros, ["START_PRINT"]);
+  assert.equal(mTelem.limits.bed_x_mm, 300);
+  await mAdapter.emergencyStop();
+  mAdapter.disconnect();
+
+  // 4. Mocked CrealityStockAdapter protocol test
+  let lastCrealityWs = null;
+  class MockCrealityWs extends MockWs {
+    constructor(url) {
+      super(url);
+      lastCrealityWs = this;
+    }
+    send(raw) {
+      this.sent.push(raw);
+    }
+  }
+  let cTelem = null;
+  const cAdapter = new CrealityStockAdapter(
+    stockCreality,
+    bridge,
+    {
+      onTelemetry: (t) => { cTelem = t; },
+      onConsoleLine: () => {},
+    },
+    { WebSocketCtor: MockCrealityWs },
+  );
+  await cAdapter.connect();
+  lastCrealityWs.onmessage?.({
+    data: JSON.stringify({
+      model: "Creality K1C",
+      nozzleTemp: 220.4,
+      targetNozzleTemp: 220,
+      bedTemp0: 65.2,
+      targetBedTemp0: 65,
+      boxTemp: 38.5,
+      state: 1,
+      printProgress: 55,
+      layer: 44,
+      TotalLayer: 80,
+      modelFanPct: 90,
+      auxiliaryFanPct: 50,
+      caseFanPct: 40,
+      lightSw: 1,
+      aiDetection: 1,
+    }),
+  });
+  assert.equal(cTelem.extruder.actual, 220.4);
+  assert.equal(cTelem.chamber?.actual, 38.5);
+  assert.equal(cTelem.print_job.progress, 0.55);
+  assert.equal(cTelem.fans.part.speed, 0.9);
+  assert.equal(cTelem.fans.aux?.speed, 0.5);
+  assert.equal(cTelem.outputs.case_led?.value, 1);
+  assert.equal(cTelem.creality.ai_detection, true);
+  await cAdapter.setCrealitySpeedMode("sport");
+  assert.equal(cTelem.creality.speed_mode, "sport");
+  cAdapter.disconnect();
+
+  // 5. DemoPrinterAdapter live G-code interpreter + SVG charts + 3D Bed Mesh math
+  let dTelem = null;
+  const dAdapter = new DemoPrinterAdapter(demoProf, {
+    onTelemetry: (t) => { dTelem = t; },
+    onConsoleLine: () => {},
+  });
+  await dAdapter.connect();
+  await dAdapter.sendGcode("M104 S235\nM140 S75\nM220 S125\nEXCLUDE_OBJECT NAME=blade_part2");
+  assert.equal(dTelem.extruder.target, 235);
+  assert.equal(dTelem.bed.target, 75);
+  assert.equal(dTelem.gcode_move.speed_factor, 1.25);
+  assert.ok(dTelem.exclude_object.excluded_objects.includes("blade_part2"));
+
+  const lightThermal = renderThermalChartSvg(dTelem.temp_history, "atelier");
+  const darkThermal = renderThermalChartSvg(dTelem.temp_history, "dark");
+  assert.ok(lightThermal.includes("#0284c7") && darkThermal.includes("#38bdf8"));
+  assert.ok(inspectThermalChartAtX(dTelem.temp_history, 240));
+  assert.ok(renderBedMesh2DSvg(dTelem.bed_mesh, "atelier").includes("Profile: default"));
+  assert.ok(renderExcludeObjectSvg(dTelem.exclude_object, [100, 100], 300, 300, "dark").includes("blade_part1"));
+  assert.ok(renderDemoWebcamSvg(dTelem, "atelier").includes("DEMO CAM"));
+
+  const meshGeo = buildBedMeshThreeGeometry(dTelem.bed_mesh, 40);
+  assert.equal(meshGeo.rows, 7);
+  assert.equal(meshGeo.cols, 7);
+  assert.equal(meshGeo.positions.length, 49 * 3);
+  assert.equal(meshGeo.colors.length, 49 * 3);
+  assert.equal(meshGeo.indices.length, 6 * 6 * 6);
+  assert.ok(meshGeo.range_z > 0.05);
+  await dAdapter.emergencyStop();
+  assert.equal(dTelem.klippy_state, "shutdown");
+  await dAdapter.firmwareRestart();
+  assert.equal(dTelem.klippy_state, "ready");
+  dAdapter.disconnect();
+
+  // 6. DOM & CSS invariants for Device Studio
+  const html = fs.readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
+  const mainTs = fs.readFileSync(path.resolve(__dirname, "../src/main.ts"), "utf8");
+  for (const id of [
+    "tab-studio-device",
+    "rail-device-dot",
+    "device-inspector",
+    "device-stage",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing id="${id}"`);
+  }
+  for (const presetVal of ["creality_k1", "creality_k1_max", "creality_k2_plus", "creality_v3_ke"]) {
+    assert.ok(html.includes(`value="${presetVal}"`), `index.html missing Creality preset ${presetVal}`);
+  }
+  assert.ok(!html.includes("⚙") && !html.includes("▶"), "index.html must remain free of chrome emojis");
+  const tableWrapMatches = html.match(/^\s*\.table-wrap\s*\{/gm) || [];
+  assert.equal(tableWrapMatches.length, 1, "index.html must keep exactly 1 top-level .table-wrap rule");
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const missingIds = [];
+  for (const m of mainTs.matchAll(/document\.getElementById\("([^"]+)"\)/g)) {
+    if (!htmlIds.has(m[1])) missingIds.push(m[1]);
+  }
+  assert.deepEqual(missingIds, [], `missing DOM IDs in index.html: ${missingIds.join(", ")}`);
 });

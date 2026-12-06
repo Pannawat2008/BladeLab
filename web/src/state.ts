@@ -2062,7 +2062,16 @@ export interface WingletConfig {
   sweep_angle_deg: number; // 0..25 deg backward aerodynamic sweep
   blend_radius_mm: number; // 5..40 mm blend transition radius
 }
-export type PrinterPresetKey = "bambu_256" | "prusa_mk4" | "ender3" | "voron_350" | "custom";
+export type PrinterPresetKey =
+  | "bambu_256"
+  | "creality_k1"
+  | "creality_k1_max"
+  | "creality_k2_plus"
+  | "creality_v3_ke"
+  | "prusa_mk4"
+  | "ender3"
+  | "voron_350"
+  | "custom";
 export type BladeWindPresetKey =
   | "asia_2026_scimitar"
   | "low_wind"
@@ -3459,6 +3468,30 @@ export const PRINTER_PRESETS: Record<PrinterPresetKey, PrinterVolumeSpec> = {
     bed_x_mm: 256,
     bed_y_mm: 256,
     max_z_mm: 256,
+  },
+  creality_k1: {
+    name: "Creality K1 / K1C (220×220×250 mm)",
+    bed_x_mm: 220,
+    bed_y_mm: 220,
+    max_z_mm: 250,
+  },
+  creality_k1_max: {
+    name: "Creality K1 Max (300³ mm)",
+    bed_x_mm: 300,
+    bed_y_mm: 300,
+    max_z_mm: 300,
+  },
+  creality_k2_plus: {
+    name: "Creality K2 Plus (350³ mm)",
+    bed_x_mm: 350,
+    bed_y_mm: 350,
+    max_z_mm: 350,
+  },
+  creality_v3_ke: {
+    name: "Creality Ender-3 V3 / KE (220×220×240 mm)",
+    bed_x_mm: 220,
+    bed_y_mm: 220,
+    max_z_mm: 240,
   },
   prusa_mk4: {
     name: "Prusa MK4 / Core One (250×210×220 mm)",
