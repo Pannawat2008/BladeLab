@@ -15,6 +15,7 @@
 
 import http from "node:http";
 import net from "node:net";
+import dgram from "node:dgram";
 import crypto from "node:crypto";
 import os from "node:os";
 import fs from "node:fs";
@@ -22,7 +23,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "1.0.0";
+export const BRIDGE_VERSION = "1.1.0";
 export const DEFAULT_BRIDGE_PORT = 7135;
 export const DEFAULT_BRIDGE_HOST = "127.0.0.1";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -429,18 +430,153 @@ function openUpstreamWebSocket({ host, port, wsPath, browserSocket, browserHead,
 }
 
 // ---------------------------------------------------------------------------
-// LAN Printer Discovery
+// Wi-Fi / LAN Adapter Classification, mDNS/UDP & Rich Fingerprinting
 // ---------------------------------------------------------------------------
+
+/**
+ * Classifies an OS network interface name so Wi-Fi & Ethernet are scanned before
+ * virtual adapters (WSL, Hyper-V, Docker, VMware, VPNs).
+ */
+export function classifyNetworkInterface(name) {
+  const n = String(name || "").toLowerCase();
+  if (
+    /wsl|docker|vethernet|hyper-v|vmware|vmnet|virtualbox|vbox|tailscale|zerotier|hamachi|utun|\btun\d*|\btap\d*|br-|veth|loopback/.test(
+      n,
+    )
+  ) {
+    return "virtual";
+  }
+  if (/wi-?fi|wlan|wireless|airport|wlp|wlx/.test(n)) {
+    return "wifi";
+  }
+  if (/ethernet|\beth\d*|\ben\d+|\benp\d|\beno\d/.test(n)) {
+    return "ethernet";
+  }
+  return "other";
+}
+
+export function listLocalNetworks() {
+  const ifaces = os.networkInterfaces();
+  const orderWeight = { wifi: 0, ethernet: 1, other: 2, virtual: 3 };
+  const raw = [];
+  const seenSubnets = new Set();
+
+  for (const [name, list] of Object.entries(ifaces)) {
+    if (!list) continue;
+    const kind = classifyNetworkInterface(name);
+    for (const addr of list) {
+      if (addr.family !== "IPv4" || addr.internal) continue;
+      const parts = addr.address.split(".");
+      if (parts.length !== 4) continue;
+      const subnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
+      if (seenSubnets.has(`${name}:${subnet}`)) continue;
+      seenSubnets.add(`${name}:${subnet}`);
+      raw.push({
+        name,
+        ip: addr.address,
+        subnet,
+        kind,
+        recommended: false,
+      });
+    }
+  }
+
+  raw.sort((a, b) => orderWeight[a.kind] - orderWeight[b.kind] || a.name.localeCompare(b.name));
+  const firstReal = raw.find((n) => n.kind !== "virtual") || raw[0];
+  if (firstReal) firstReal.recommended = true;
+  return raw;
+}
+
+function buildMdnsPtrQuery(serviceName) {
+  const labels = serviceName.split(".").filter(Boolean);
+  const nameLen = labels.reduce((s, l) => s + 1 + Buffer.byteLength(l, "ascii"), 1);
+  const buf = Buffer.alloc(12 + nameLen + 4);
+  buf.writeUInt16BE(0, 0); // Transaction ID 0 for mDNS
+  buf.writeUInt16BE(0, 2); // Standard query
+  buf.writeUInt16BE(1, 4); // QDCOUNT = 1
+  let off = 12;
+  for (const label of labels) {
+    const lb = Buffer.from(label, "ascii");
+    buf[off++] = lb.length;
+    lb.copy(buf, off);
+    off += lb.length;
+  }
+  buf[off++] = 0;
+  buf.writeUInt16BE(12, off); // QTYPE = PTR (12)
+  buf.writeUInt16BE(1, off + 2); // QCLASS = IN (1)
+  return buf;
+}
+
+/**
+ * Best-effort UDP multicast (mDNS 224.0.0.251:5353) + Creality broadcast (:2022) probe.
+ * Never throws if OS/firewall blocks UDP.
+ */
+async function discoverViaUdp(broadcastSubnets = [], timeoutMs = 850) {
+  const foundHosts = new Map(); // ip -> source ("mdns" | "udp")
+  await new Promise((resolve) => {
+    let settled = false;
+    let sock = null;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        sock?.close();
+      } catch {}
+      resolve();
+    };
+
+    try {
+      sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+      sock.on("error", () => finish());
+      sock.on("message", (_msg, rinfo) => {
+        if (rinfo?.address && isAllowedLanHost(rinfo.address)) {
+          const src = rinfo.port === 5353 ? "mdns" : "udp";
+          if (!foundHosts.has(rinfo.address)) {
+            foundHosts.set(rinfo.address, src);
+          }
+        }
+      });
+
+      sock.bind(0, "0.0.0.0", () => {
+        try {
+          sock.setBroadcast(true);
+          sock.setMulticastTTL(2);
+          for (const svc of ["_moonraker._tcp.local", "_octoprint._tcp.local", "_http._tcp.local"]) {
+            const pkt = buildMdnsPtrQuery(svc);
+            sock.send(pkt, 5353, "224.0.0.251", () => {});
+          }
+          const crealityProbe = Buffer.from("creality_discover");
+          sock.send(crealityProbe, 2022, "255.255.255.255", () => {});
+          for (const sub of broadcastSubnets) {
+            if (/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(sub)) {
+              sock.send(crealityProbe, 2022, `${sub}.255`, () => {});
+            }
+          }
+        } catch {
+          // Ignore send errors
+        }
+      });
+
+      timer = setTimeout(finish, timeoutMs);
+    } catch {
+      finish();
+    }
+  });
+  return foundHosts;
+}
 
 function probeTcp(host, port, timeoutMs = 350) {
   return new Promise((resolve) => {
+    const start = Date.now();
     const socket = net.connect({ host, port });
     let settled = false;
     const done = (ok) => {
       if (settled) return;
       settled = true;
       socket.destroy();
-      resolve(ok);
+      resolve(ok ? Math.max(1, Date.now() - start) : null);
     };
     socket.setTimeout(timeoutMs);
     socket.on("connect", () => done(true));
@@ -449,7 +585,7 @@ function probeTcp(host, port, timeoutMs = 350) {
   });
 }
 
-function probeHttpJson(host, port, reqPath, timeoutMs = 450) {
+function probeHttpJson(host, port, reqPath, timeoutMs = 550) {
   return new Promise((resolve) => {
     const req = http.get({ host, port, path: reqPath, timeout: timeoutMs }, (res) => {
       if (res.statusCode !== 200) {
@@ -475,83 +611,268 @@ function probeHttpJson(host, port, reqPath, timeoutMs = 450) {
   });
 }
 
-async function discoverPrintersOnLan() {
-  const ifaces = os.networkInterfaces();
-  const prefixes = [];
-  for (const list of Object.values(ifaces)) {
-    if (!list) continue;
-    for (const addr of list) {
-      if (addr.family !== "IPv4" || addr.internal) continue;
-      const parts = addr.address.split(".");
-      if (parts.length !== 4) continue;
-      const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
-      if (!prefixes.includes(prefix)) prefixes.push(prefix);
-    }
+function peekCrealityWs(host, port, timeoutMs = 700) {
+  return new Promise((resolve) => {
+    const wsKey = crypto.randomBytes(16).toString("base64");
+    const socket = net.connect({ host, port });
+    let settled = false;
+    let handshakeDone = false;
+    let headerBuf = Buffer.alloc(0);
+    let timer = null;
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        socket.destroy();
+      } catch {}
+      resolve(val);
+    };
+
+    const parser = new WsFrameParser((opcode, payload) => {
+      if (opcode !== 0x01) return;
+      try {
+        const pkt = JSON.parse(payload.toString("utf8"));
+        if (pkt && typeof pkt === "object" && (pkt.model || pkt.nozzleTemp !== undefined || pkt.hostname)) {
+          finish(pkt);
+        }
+      } catch {
+        // Wait for next JSON packet
+      }
+    });
+
+    timer = setTimeout(() => finish(null), timeoutMs);
+    socket.on("error", () => finish(null));
+    socket.on("connect", () => {
+      socket.write(
+        [
+          "GET / HTTP/1.1",
+          `Host: ${host}:${port}`,
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Key: ${wsKey}`,
+          "Sec-WebSocket-Version: 13",
+          "",
+          "",
+        ].join("\r\n"),
+      );
+    });
+
+    socket.on("data", (chunk) => {
+      if (!handshakeDone) {
+        headerBuf = Buffer.concat([headerBuf, chunk]);
+        const idx = headerBuf.indexOf("\r\n\r\n");
+        if (idx === -1) return;
+        const headText = headerBuf.subarray(0, idx).toString("latin1");
+        const rest = headerBuf.subarray(idx + 4);
+        headerBuf = Buffer.alloc(0);
+        if (!headText.includes("101")) {
+          finish(null);
+          return;
+        }
+        handshakeDone = true;
+        try {
+          socket.write(encodeWsFrame(0x01, JSON.stringify({ ModeCode: "heart_beat", msg: "1" }), true));
+          if (rest.length > 0) parser.push(rest);
+        } catch {
+          finish(null);
+        }
+        return;
+      }
+      try {
+        parser.push(chunk);
+      } catch {
+        finish(null);
+      }
+    });
+  });
+}
+
+/**
+ * Probes a single LAN host across Klipper/Moonraker, Rooted Creality, and Stock Creality ports,
+ * enriching results with live firmware, model, temperatures, and camera availability.
+ */
+export async function fingerprintPrinterHost(host, options = {}) {
+  const ports = {
+    moonraker: options.moonrakerPort ?? 7125,
+    fluidd: options.fluiddPort ?? 4408,
+    mainsail: options.mainsailPort ?? 4409,
+    creality: options.crealityPort ?? 9999,
+    camera: options.cameraPort ?? 8080,
+    web: options.webPort ?? 80,
+  };
+  const discoverySource = options.discovery_source || "subnet";
+  const timeoutMs = options.timeoutMs ?? 320;
+
+  const [latMoon, latFluidd, latMainsail, latCreality, latCam] = await Promise.all([
+    probeTcp(host, ports.moonraker, timeoutMs),
+    probeTcp(host, ports.fluidd, timeoutMs),
+    probeTcp(host, ports.mainsail, timeoutMs),
+    probeTcp(host, ports.creality, timeoutMs),
+    probeTcp(host, ports.camera, timeoutMs),
+  ]);
+
+  const found = [];
+  const hasCamera = latCam !== null;
+  const cameraUrl = `http://${host}:${ports.camera}/?action=stream`;
+
+  const queryMoonrakerDetails = async (mPort, isCrealityRooted) => {
+    const [info, pInfo, objQuery] = await Promise.all([
+      probeHttpJson(host, mPort, "/server/info", 550),
+      probeHttpJson(host, mPort, "/printer/info", 550),
+      probeHttpJson(host, mPort, "/printer/objects/query?extruder&heater_bed&print_stats", 550),
+    ]);
+    if (!info?.result) return null;
+    const klippy = info.result.klippy_state || "ready";
+    const hostname = pInfo?.result?.hostname || "";
+    const firmware = pInfo?.result?.software_version || "";
+    const st = objQuery?.result?.status || {};
+    const nozzleTemp = typeof st.extruder?.temperature === "number" ? Number(st.extruder.temperature.toFixed(1)) : null;
+    const bedTemp = typeof st.heater_bed?.temperature === "number" ? Number(st.heater_bed.temperature.toFixed(1)) : null;
+    const printState = st.print_stats?.state ? String(st.print_stats.state) : klippy;
+    const uiPort = latFluidd !== null ? ports.fluidd : latMainsail !== null ? ports.mainsail : ports.web;
+    const displayModel = hostname ? `${hostname}` : isCrealityRooted ? "Creality Rooted Klipper" : "Klipper / Moonraker";
+
+    return {
+      host,
+      port: mPort,
+      protocol: "moonraker",
+      label: `${displayModel} (${host}:${mPort})`,
+      model: displayModel,
+      hostname,
+      firmware,
+      status_text: String(printState),
+      nozzle_temp: nozzleTemp,
+      bed_temp: bedTemp,
+      has_camera: hasCamera,
+      camera_url: cameraUrl,
+      web_ui_url: `http://${host}:${uiPort}/`,
+      is_creality_rooted: isCrealityRooted,
+      latency_ms: latMoon ?? latFluidd ?? latMainsail ?? 1,
+      discovery_source: discoverySource,
+    };
+  };
+
+  if (latMoon !== null) {
+    const rec = await queryMoonrakerDetails(ports.moonraker, latFluidd !== null || latCreality !== null);
+    if (rec) found.push(rec);
+  } else if (latFluidd !== null) {
+    const rec = await queryMoonrakerDetails(ports.fluidd, true);
+    if (rec) found.push(rec);
+  } else if (latMainsail !== null) {
+    const rec = await queryMoonrakerDetails(ports.mainsail, true);
+    if (rec) found.push(rec);
+  }
+
+  if (latCreality !== null && found.length === 0) {
+    const pkt = await peekCrealityWs(host, ports.creality, 650);
+    const model = pkt?.model ? String(pkt.model) : "Creality Stock Klipper OS";
+    const hostname = pkt?.hostname ? String(pkt.hostname) : "";
+    const nozzleTemp = typeof pkt?.nozzleTemp === "number" ? Number(pkt.nozzleTemp.toFixed(1)) : null;
+    const bedTemp = typeof pkt?.bedTemp0 === "number" ? Number(pkt.bedTemp0.toFixed(1)) : null;
+    const stateMap = { 0: "standby", 1: "printing", 2: "complete", 3: "error", 4: "cancelled", 5: "paused" };
+    const statusText = typeof pkt?.state === "number" ? stateMap[pkt.state] || "ready" : "ready";
+    found.push({
+      host,
+      port: ports.creality,
+      protocol: "creality_stock",
+      label: `${model} (${host}:${ports.creality})`,
+      model,
+      hostname,
+      firmware: pkt?.modelVersion ? String(pkt.modelVersion) : "Stock Creality OS",
+      status_text: statusText,
+      nozzle_temp: nozzleTemp,
+      bed_temp: bedTemp,
+      has_camera: hasCamera,
+      camera_url: cameraUrl,
+      web_ui_url: `http://${host}:${ports.web}/`,
+      is_creality_rooted: false,
+      latency_ms: latCreality,
+      discovery_source: discoverySource,
+    });
+  }
+
+  return found;
+}
+
+async function runLanDiscovery({ subnet, maxHost = 254, signal, onStart, onProgress, onDevice } = {}) {
+  const networks = listLocalNetworks();
+  let targetSubnets = [];
+  if (subnet) {
+    targetSubnets = [subnet];
+  } else {
+    const nonVirtual = networks.filter((n) => n.kind !== "virtual");
+    const chosen = nonVirtual.length > 0 ? nonVirtual : networks;
+    targetSubnets = [...new Set(chosen.map((n) => n.subnet))].slice(0, 2);
   }
 
   const hosts = [];
-  for (const prefix of prefixes.slice(0, 2)) {
-    for (let i = 1; i <= 254; i++) {
-      hosts.push(`${prefix}.${i}`);
+  const hostSource = new Map();
+  const safeMax = Math.max(1, Math.min(254, maxHost));
+  for (const sub of targetSubnets) {
+    for (let i = 1; i <= safeMax; i++) {
+      const ip = `${sub}.${i}`;
+      hosts.push(ip);
+      hostSource.set(ip, "subnet");
     }
   }
 
+  onStart?.({ subnets: targetSubnets, total: hosts.length, networks });
+
   const found = [];
+  const seenKeys = new Set();
+  const emitFound = (items) => {
+    for (const item of items) {
+      const key = `${item.protocol}:${item.host}:${item.port}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      found.push(item);
+      onDevice?.(item);
+    }
+  };
+
+  // Phase 1: Fast UDP mDNS & Creality broadcast discovery
+  if (!subnet && !signal?.aborted) {
+    onProgress?.({ scanned: 0, total: hosts.length, pct: 2, subnet: targetSubnets[0] || "", phase: "mDNS & Creality UDP" });
+    const udpMap = await discoverViaUdp(targetSubnets, 750);
+    if (udpMap.size > 0 && !signal?.aborted) {
+      await Promise.all(
+        [...udpMap.entries()].map(async ([ip, src]) => {
+          hostSource.set(ip, src);
+          const items = await fingerprintPrinterHost(ip, { discovery_source: src });
+          emitFound(items);
+        }),
+      );
+    }
+  }
+
+  // Phase 2: Bounded TCP + HTTP/WS subnet sweep
   let cursor = 0;
-  const workerCount = 32;
+  let scanned = 0;
+  const workerCount = 36;
 
   async function worker() {
-    while (cursor < hosts.length) {
-      const host = hosts[cursor++];
-      const [hasMoonraker, hasFluiddPort, hasCrealityStock] = await Promise.all([
-        probeTcp(host, 7125, 320),
-        probeTcp(host, 4408, 320),
-        probeTcp(host, 9999, 320),
-      ]);
-
-      if (hasMoonraker) {
-        const info = await probeHttpJson(host, 7125, "/server/info", 500);
-        const klippy = info?.result?.klippy_state || "unknown";
-        found.push({
-          host,
-          port: 7125,
-          protocol: "moonraker",
-          label: `Klipper / Moonraker (${host}:7125 · ${klippy})`,
-          camera_url: `http://${host}:8080/?action=stream`,
-          web_ui_url: hasFluiddPort ? `http://${host}:4408/` : `http://${host}/`,
-          is_creality_rooted: hasFluiddPort || hasCrealityStock,
-        });
-      } else if (hasFluiddPort) {
-        const info = await probeHttpJson(host, 4408, "/server/info", 500);
-        if (info?.result) {
-          found.push({
-            host,
-            port: 4408,
-            protocol: "moonraker",
-            label: `Creality Rooted Fluidd (${host}:4408)`,
-            camera_url: `http://${host}:8080/?action=stream`,
-            web_ui_url: `http://${host}:4408/`,
-            is_creality_rooted: true,
-          });
-        }
-      }
-
-      if (hasCrealityStock && !hasMoonraker) {
-        found.push({
-          host,
-          port: 9999,
-          protocol: "creality_stock",
-          label: `Creality Stock Klipper OS (${host}:9999)`,
-          camera_url: `http://${host}:8080/?action=stream`,
-          web_ui_url: `http://${host}/`,
-          is_creality_rooted: false,
+    while (cursor < hosts.length && !signal?.aborted) {
+      const ip = hosts[cursor++];
+      const src = hostSource.get(ip) || "subnet";
+      const items = await fingerprintPrinterHost(ip, { discovery_source: src });
+      emitFound(items);
+      scanned++;
+      if (scanned % 8 === 0 || scanned === hosts.length) {
+        onProgress?.({
+          scanned,
+          total: hosts.length,
+          pct: Math.min(100, Math.round((scanned / Math.max(1, hosts.length)) * 100)),
+          subnet: targetSubnets[0] || "",
+          phase: `Scanning ${targetSubnets.join(", ")}.x`,
         });
       }
     }
   }
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return found;
+  return { printers: found, networks };
 }
 
 // ---------------------------------------------------------------------------
@@ -636,9 +957,72 @@ export function createBridgeServer(options = {}) {
         return;
       }
 
-      if (pathname === "/bridge/discover" && req.method === "GET") {
-        const printers = await discoverPrintersOnLan();
+      if (pathname === "/bridge/networks" && req.method === "GET") {
+        sendJson(req, res, 200, { networks: listLocalNetworks() });
+        return;
+      }
+
+      if (pathname === "/bridge/probe" && req.method === "GET") {
+        const targetHost = (parsedUrl.searchParams.get("host") || "").trim();
+        if (!isAllowedLanHost(targetHost)) {
+          sendJson(req, res, 403, { error: `Blocked non-LAN host: ${targetHost}` });
+          return;
+        }
+        const printers = await fingerprintPrinterHost(targetHost, {
+          discovery_source: "probe",
+          timeoutMs: 650,
+        });
         sendJson(req, res, 200, { printers });
+        return;
+      }
+
+      if (pathname === "/bridge/discover/stream" && req.method === "GET") {
+        const rawSubnet = (parsedUrl.searchParams.get("subnet") || "").trim();
+        if (rawSubnet) {
+          if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rawSubnet) || !isAllowedLanHost(`${rawSubnet}.1`)) {
+            sendJson(req, res, 403, { error: `Invalid or blocked subnet: ${rawSubnet}` });
+            return;
+          }
+        }
+        const maxHostParam = Number.parseInt(parsedUrl.searchParams.get("max_host") || "254", 10);
+        const maxHost = Number.isFinite(maxHostParam) ? Math.max(1, Math.min(254, maxHostParam)) : 254;
+
+        res.writeHead(200, {
+          ...buildCorsHeaders(req),
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+
+        const ac = new AbortController();
+        req.on("close", () => ac.abort());
+        const writeSse = (eventName, payload) => {
+          if (ac.signal.aborted || res.destroyed) return;
+          res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+        };
+
+        const startedAt = Date.now();
+        const result = await runLanDiscovery({
+          subnet: rawSubnet || undefined,
+          maxHost,
+          signal: ac.signal,
+          onStart: (info) => writeSse("start", info),
+          onProgress: (prog) => writeSse("progress", prog),
+          onDevice: (dev) => writeSse("device", dev),
+        });
+        writeSse("done", { printers: result.printers, duration_ms: Date.now() - startedAt });
+        if (!res.destroyed) res.end();
+        return;
+      }
+
+      if (pathname === "/bridge/discover" && req.method === "GET") {
+        const rawSubnet = (parsedUrl.searchParams.get("subnet") || "").trim();
+        if (rawSubnet && (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rawSubnet) || !isAllowedLanHost(`${rawSubnet}.1`))) {
+          sendJson(req, res, 403, { error: `Invalid or blocked subnet: ${rawSubnet}` });
+          return;
+        }
+        const result = await runLanDiscovery({ subnet: rawSubnet || undefined });
+        sendJson(req, res, 200, result);
         return;
       }
 
