@@ -26,6 +26,7 @@ import {
   savePrinterProfilesToStorage,
   type BridgeConfig,
   type BridgeHealthStatus,
+  type BridgeNetworkInfo,
   type ConfigFileEntry,
   type ConsoleLine,
   type DiscoveredPrinter,
@@ -35,12 +36,16 @@ import {
   type PrinterProfile,
   type PrinterProtocol,
   type PrinterTelemetry,
+  type WifiScanProgress,
 } from "./printer-types.ts";
 import {
   checkBridgeHealth,
   createPrinterAdapter,
-  discoverLanPrinters,
+  listBridgeNetworks,
+  probeBrowserLocalPrinters,
+  probeSingleLanHost,
   sliceViaBridge,
+  streamLanDiscovery,
   type PrinterAdapter,
 } from "./printer-client.ts";
 import {
@@ -176,6 +181,16 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
   let bridgeError: string | null = null;
   let discoveredPrinters: DiscoveredPrinter[] = [];
   let isScanningLan = false;
+  let wifiModalOpen = false;
+  let bridgeNetworks: BridgeNetworkInfo[] = [];
+  let selectedSubnet = "";
+  let customSubnet = "";
+  let wifiProgress: WifiScanProgress | null = null;
+  let wifiScanController: AbortController | null = null;
+  let wifiScanError: string | null = null;
+  let quickProbeInput = "";
+  let quickProbeBusy = false;
+  let wifiPollTimer: ReturnType<typeof setInterval> | null = null;
   let isSlicing = false;
   let slicePartTarget: "blade_stl" | "blade_3mf" | "nose_stl" | "gearbox_stl" = "blade_stl";
   let sliceLayerHeight = 0.16;
@@ -484,11 +499,531 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
     try {
       bridgeHealth = await checkBridgeHealth(bridgeConfig);
       renderAll();
+      if (wifiModalOpen) updateWifiModalView();
     } catch (err) {
       bridgeHealth = null;
       bridgeError = err instanceof Error ? err.message : String(err);
       renderAll();
+      if (wifiModalOpen) updateWifiModalView();
     }
+  }
+
+  function wifiIconSvg(): string {
+    return `<svg class="wifi-btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M1.8 6.2a9.5 9.5 0 0 1 12.4 0"/><path d="M4.2 8.9a6 6 0 0 1 7.6 0"/><path d="M6.6 11.6a2.5 2.5 0 0 1 2.8 0"/><circle cx="8" cy="13.6" r="0.8" fill="currentColor" stroke="none"/></svg>`;
+  }
+
+  function mergeDiscoveredPrinters(incoming: DiscoveredPrinter[]) {
+    const merged = [...discoveredPrinters];
+    for (const item of incoming) {
+      const idx = merged.findIndex(
+        (d) =>
+          d.host.toLowerCase() === item.host.toLowerCase() &&
+          d.port === item.port &&
+          d.protocol === item.protocol,
+      );
+      if (idx >= 0) {
+        merged[idx] = { ...merged[idx], ...item };
+      } else {
+        merged.push(item);
+      }
+    }
+    discoveredPrinters = merged;
+  }
+
+  function connectDiscoveredPrinter(dp: DiscoveredPrinter) {
+    const preferredMode: "direct" | "bridge" =
+      dp.discovery_source === "browser" && !bridgeHealth ? "direct" : "bridge";
+    const existing = profiles.find(
+      (p) =>
+        p.protocol === dp.protocol &&
+        p.host.toLowerCase() === dp.host.toLowerCase() &&
+        p.port === dp.port,
+    );
+    if (existing) {
+      const nextName =
+        existing.name.startsWith("New ") && (dp.model || dp.label) ? dp.model || dp.label : existing.name;
+      profiles = profiles.map((p) =>
+        p.id === existing.id
+          ? {
+              ...p,
+              name: nextName,
+              camera_url: existing.camera_url || dp.camera_url,
+              web_ui_url: existing.web_ui_url || dp.web_ui_url,
+              is_creality_rooted: dp.is_creality_rooted,
+              connection_mode: preferredMode,
+            }
+          : p,
+      );
+      activeProfileId = existing.id;
+      editingProfileId = existing.id;
+    } else {
+      const created = createBlankPrinterProfile(dp.protocol, {
+        name: dp.model || dp.label,
+        host: dp.host,
+        port: dp.port,
+        connection_mode: preferredMode,
+        camera_url: dp.camera_url,
+        web_ui_url: dp.web_ui_url,
+        is_creality_rooted: dp.is_creality_rooted,
+      });
+      profiles.push(created);
+      activeProfileId = created.id;
+      editingProfileId = created.id;
+    }
+    savePrinterProfilesToStorage(profiles);
+    closeWifiModal();
+    void connectActiveProfile();
+    callbacks.onToast(`Connecting to ${dp.model || dp.label} (${dp.host})`);
+  }
+
+  function renderWifiDevicesListHtml(): string {
+    if (discoveredPrinters.length === 0) {
+      if (isScanningLan) {
+        return `<div class="wifi-empty-state">Listening for mDNS / Creality UDP beacons and scanning Wi-Fi subnet...</div>`;
+      }
+      if (!bridgeHealth) {
+        return `<div class="wifi-empty-state">No printers found yet. Start the BladeLab Bridge above for automatic full-subnet Wi-Fi scanning, or enter an IP below for quick probe.</div>`;
+      }
+      return `<div class="wifi-empty-state">No printers found on this subnet yet. Try switching adapters, entering a custom /24 subnet, or using Quick Probe below.</div>`;
+    }
+    return discoveredPrinters
+      .map((dp, idx) => {
+        const title = dp.model || dp.label;
+        const protoLabel = dp.protocol === "moonraker" ? "Moonraker / Klipper" : "Creality Stock";
+        const tempsText =
+          typeof dp.nozzle_temp === "number" || typeof dp.bed_temp === "number"
+            ? `N ${typeof dp.nozzle_temp === "number" ? dp.nozzle_temp.toFixed(0) : "–"}° · B ${typeof dp.bed_temp === "number" ? dp.bed_temp.toFixed(0) : "–"}°`
+            : "";
+        return `
+          <div class="wifi-device-card">
+            <div class="wifi-device-main">
+              <div class="wifi-device-title-row">
+                <strong>${escapeHtml(title)}</strong>
+                ${dp.hostname && dp.hostname !== title ? `<span class="wifi-host-pill">${escapeHtml(dp.hostname)}</span>` : ""}
+              </div>
+              <div class="wifi-badge-row">
+                <span class="wifi-chip wifi-chip-proto" data-proto="${dp.protocol}">${escapeHtml(protoLabel)}</span>
+                <span class="wifi-chip mono">${escapeHtml(dp.host)}:${dp.port}</span>
+                ${dp.firmware ? `<span class="wifi-chip">${escapeHtml(dp.firmware)}</span>` : ""}
+                ${typeof dp.latency_ms === "number" ? `<span class="wifi-chip mono">${dp.latency_ms}ms</span>` : ""}
+                ${dp.has_camera ? `<span class="wifi-chip wifi-chip-ok">Cam OK</span>` : ""}
+                ${dp.status_text ? `<span class="wifi-chip">${escapeHtml(dp.status_text)}</span>` : ""}
+                ${tempsText ? `<span class="wifi-chip mono">${escapeHtml(tempsText)}</span>` : ""}
+                ${dp.discovery_source ? `<span class="wifi-chip wifi-chip-src">${escapeHtml(dp.discovery_source.toUpperCase())}</span>` : ""}
+              </div>
+            </div>
+            <button type="button" class="btn-primary btn-mini" data-wifi-connect="${idx}">Connect</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function updateWifiModalProgressDom() {
+    const pct = wifiProgress ? Math.max(0, Math.min(100, wifiProgress.pct)) : 0;
+    const fill = document.getElementById("dev-wifi-progress-fill");
+    const phaseEl = document.getElementById("dev-wifi-phase-text");
+    const countEl = document.getElementById("dev-wifi-count-text");
+    if (fill) fill.style.width = `${pct}%`;
+    if (phaseEl) {
+      phaseEl.textContent = wifiProgress?.phase || (isScanningLan ? "Scanning Wi-Fi subnet..." : "Ready");
+    }
+    if (countEl) {
+      countEl.textContent = wifiProgress ? `${wifiProgress.scanned}/${wifiProgress.total} hosts (${pct}%)` : "";
+    }
+  }
+
+  function bindWifiDeviceCardButtons() {
+    const listEl = document.getElementById("dev-wifi-devices-list");
+    if (!listEl) return;
+    listEl.querySelectorAll<HTMLButtonElement>("[data-wifi-connect]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number.parseInt(btn.dataset.wifiConnect || "0", 10);
+        const dp = discoveredPrinters[idx];
+        if (dp) connectDiscoveredPrinter(dp);
+      });
+    });
+  }
+
+  function updateWifiModalView() {
+    if (!wifiModalOpen || !isActive) {
+      document.getElementById("device-wifi-scan-modal")?.remove();
+      return;
+    }
+    let backdrop = document.getElementById("device-wifi-scan-modal");
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = "device-wifi-scan-modal";
+      backdrop.className = "wifi-modal-backdrop";
+      backdrop.setAttribute("role", "dialog");
+      backdrop.setAttribute("aria-modal", "true");
+      backdrop.setAttribute("aria-labelledby", "dev-wifi-modal-title");
+      document.body.appendChild(backdrop);
+    }
+
+    const pct = wifiProgress ? Math.max(0, Math.min(100, wifiProgress.pct)) : isScanningLan ? 8 : 0;
+    const bridgeOnline = Boolean(bridgeHealth);
+    const activeSubnet = customSubnet.trim() || selectedSubnet || "";
+    const adapterOptionsHtml = [
+      `<option value="" ${selectedSubnet === "" ? "selected" : ""}>Auto (All Recommended Wi-Fi / LAN Subnets)</option>`,
+      ...bridgeNetworks.map((n) => {
+        const kindTag =
+          n.kind === "wifi"
+            ? "Wi-Fi"
+            : n.kind === "ethernet"
+              ? "Ethernet"
+              : n.kind === "virtual"
+                ? "Virtual / Ignore"
+                : "Other";
+        return `<option value="${escapeHtml(n.subnet)}" ${selectedSubnet === n.subnet ? "selected" : ""}>${escapeHtml(n.name)} · ${escapeHtml(n.subnet)}.0/24 (${kindTag})</option>`;
+      }),
+    ].join("");
+
+    backdrop.innerHTML = `
+      <div class="wifi-modal-dialog">
+        <div class="wifi-modal-head">
+          <div class="wifi-modal-title-group">
+            <div class="wifi-radar-ring ${isScanningLan ? "scanning" : ""}" aria-hidden="true">
+              ${wifiIconSvg()}
+            </div>
+            <div>
+              <h3 id="dev-wifi-modal-title">Wi-Fi Printer Scanner</h3>
+              <p class="wifi-modal-sub">Discover Klipper (Moonraker) &amp; Stock Creality printers on your Wi-Fi / LAN</p>
+            </div>
+          </div>
+          <div class="wifi-modal-head-right">
+            <span class="wifi-bridge-badge" data-online="${bridgeOnline}">
+              ${bridgeOnline ? `Bridge Online (${escapeHtml(bridgeHealth!.version)})` : "Bridge Offline"}
+            </span>
+            <button id="dev-wifi-close" type="button" class="btn-mini" aria-label="Close Wi-Fi Scanner">Close</button>
+          </div>
+        </div>
+
+        <div class="wifi-modal-body">
+          ${
+            bridgeOnline
+              ? `
+                <div class="wifi-controls-card">
+                  <div class="wifi-controls-grid">
+                    <div class="field">
+                      <label for="dev-wifi-subnet-select">Network Adapter / Subnet</label>
+                      <select id="dev-wifi-subnet-select">${adapterOptionsHtml}</select>
+                    </div>
+                    <div class="field">
+                      <label for="dev-wifi-custom-subnet">Custom /24 Prefix (optional)</label>
+                      <input id="dev-wifi-custom-subnet" type="text" class="mono" value="${escapeHtml(customSubnet)}" placeholder="e.g. 192.168.1" />
+                    </div>
+                    <div class="wifi-scan-btn-col">
+                      ${
+                        isScanningLan
+                          ? `<button id="dev-wifi-stop-scan" type="button" class="btn-estop">Stop Scan</button>`
+                          : `<button id="dev-wifi-start-scan" type="button" class="btn-primary">Start Wi-Fi Scan</button>`
+                      }
+                    </div>
+                  </div>
+                  <div class="wifi-progress-row">
+                    <div class="wifi-progress-track">
+                      <div id="dev-wifi-progress-fill" class="wifi-progress-fill" style="width: ${pct}%"></div>
+                    </div>
+                    <div class="wifi-progress-meta">
+                      <span id="dev-wifi-phase-text">${escapeHtml(wifiProgress?.phase || (isScanningLan ? `Scanning ${activeSubnet || "auto"}...` : "Click Start Wi-Fi Scan to search mDNS, Creality UDP & ports 7125/9999/80"))}</span>
+                      <span id="dev-wifi-count-text" class="mono">${wifiProgress ? `${wifiProgress.scanned}/${wifiProgress.total} hosts (${pct}%)` : ""}</span>
+                    </div>
+                  </div>
+                </div>
+              `
+              : `
+                <div class="wifi-offline-guide">
+                  <div class="wifi-offline-head">
+                    <div>
+                      <strong>Local Bridge Not Detected (${escapeHtml(bridgeConfig.url)})</strong>
+                      <p>Web browsers cannot send raw Wi-Fi mDNS/UDP broadcasts directly. Run the lightweight BladeLab Bridge on your PC — this modal auto-detects it every 2.5s.</p>
+                    </div>
+                    <button id="dev-wifi-recheck-bridge" type="button" class="btn-secondary btn-mini">Recheck Now</button>
+                  </div>
+                  <div class="wifi-offline-steps">
+                    <div class="wifi-step">
+                      <span class="wifi-step-num">1</span>
+                      <div>
+                        <strong>Download Launcher</strong>
+                        <div class="device-download-row" style="margin-top: 6px">
+                          <a class="btn-mini device-dl-link" href="./bladelab-bridge.mjs" download="bladelab-bridge.mjs">bridge.mjs</a>
+                          <button id="dev-wifi-dl-bat" type="button" class="btn-mini">Win .bat</button>
+                          <button id="dev-wifi-dl-sh" type="button" class="btn-mini">Mac/Linux .sh</button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="wifi-step">
+                      <span class="wifi-step-num">2</span>
+                      <div>
+                        <strong>Run Locally</strong>
+                        <code class="wifi-cmd mono">node bladelab-bridge.mjs</code>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `
+          }
+
+          ${wifiScanError ? `<div class="device-notice device-notice-err">${escapeHtml(wifiScanError)}</div>` : ""}
+
+          <div class="wifi-results-section">
+            <div class="wifi-section-head">
+              <span id="dev-wifi-found-heading">Discovered Printers (${discoveredPrinters.length})</span>
+              ${discoveredPrinters.length > 0 ? `<span class="muted mono">${escapeHtml(activeSubnet ? `${activeSubnet}.0/24` : "LAN")}</span>` : ""}
+            </div>
+            <div id="dev-wifi-devices-list" class="wifi-devices-list">
+              ${renderWifiDevicesListHtml()}
+            </div>
+          </div>
+
+          <div class="wifi-quick-probe">
+            <label for="dev-wifi-probe-input">Quick Probe Specific IP, mDNS Hostname, or Tunnel URL</label>
+            <div class="wifi-probe-row">
+              <input id="dev-wifi-probe-input" type="text" class="mono" value="${escapeHtml(quickProbeInput)}" placeholder="192.168.1.50, k1max.local, or https://printer.ts.net" />
+              <button id="dev-wifi-probe-btn" type="button" class="btn-secondary btn-mini" ${quickProbeBusy ? "disabled" : ""}>${quickProbeBusy ? "Probing..." : "Probe Host"}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    backdrop.onclick = (ev) => {
+      if (ev.target === backdrop) closeWifiModal();
+    };
+    document.getElementById("dev-wifi-close")?.addEventListener("click", () => closeWifiModal());
+    document.getElementById("dev-wifi-subnet-select")?.addEventListener("change", (ev) => {
+      selectedSubnet = (ev.target as HTMLSelectElement).value;
+    });
+    document.getElementById("dev-wifi-custom-subnet")?.addEventListener("input", (ev) => {
+      customSubnet = (ev.target as HTMLInputElement).value;
+    });
+    document.getElementById("dev-wifi-start-scan")?.addEventListener("click", () => {
+      void startWifiScan();
+    });
+    document.getElementById("dev-wifi-stop-scan")?.addEventListener("click", () => {
+      stopWifiScan();
+    });
+    document.getElementById("dev-wifi-recheck-bridge")?.addEventListener("click", () => {
+      void checkAndLoadWifiBridge(true);
+    });
+    document.getElementById("dev-wifi-dl-bat")?.addEventListener("click", () => {
+      downloadTextBlob(buildBridgeLauncherBat(7135, bridgeConfig.token), "start-bladelab-bridge.bat");
+    });
+    document.getElementById("dev-wifi-dl-sh")?.addEventListener("click", () => {
+      downloadTextBlob(buildBridgeLauncherSh(7135, bridgeConfig.token), "start-bladelab-bridge.sh");
+    });
+    const probeInp = document.getElementById("dev-wifi-probe-input") as HTMLInputElement | null;
+    probeInp?.addEventListener("input", () => {
+      quickProbeInput = probeInp.value;
+    });
+    probeInp?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void runQuickProbe();
+      }
+    });
+    document.getElementById("dev-wifi-probe-btn")?.addEventListener("click", () => {
+      void runQuickProbe();
+    });
+    bindWifiDeviceCardButtons();
+  }
+
+  function stopWifiScan() {
+    if (wifiScanController) {
+      wifiScanController.abort();
+      wifiScanController = null;
+    }
+    isScanningLan = false;
+    updateWifiModalView();
+    renderInspector();
+  }
+
+  async function startWifiScan() {
+    if (!bridgeHealth) {
+      updateWifiModalView();
+      return;
+    }
+    if (wifiScanController) {
+      wifiScanController.abort();
+    }
+    const chosenSubnet = customSubnet.trim() || selectedSubnet || undefined;
+    discoveredPrinters = [];
+    wifiScanError = null;
+    isScanningLan = true;
+    wifiProgress = {
+      scanned: 0,
+      total: 254,
+      pct: 2,
+      subnet: chosenSubnet || "auto",
+      phase: "Sending mDNS & Creality UDP broadcasts...",
+    };
+    const ac = new AbortController();
+    wifiScanController = ac;
+    updateWifiModalView();
+    renderInspector();
+
+    try {
+      const results = await streamLanDiscovery(
+        bridgeConfig,
+        { subnet: chosenSubnet, signal: ac.signal },
+        {
+          onStart: (info) => {
+            if (Array.isArray(info.networks) && info.networks.length > 0) {
+              bridgeNetworks = info.networks;
+            }
+            if (wifiProgress && typeof info.total === "number" && info.total > 0) {
+              wifiProgress = { ...wifiProgress, total: info.total };
+              updateWifiModalProgressDom();
+            }
+          },
+          onProgress: (prog) => {
+            wifiProgress = prog;
+            updateWifiModalProgressDom();
+          },
+          onDevice: (device) => {
+            mergeDiscoveredPrinters([device]);
+            const headingEl = document.getElementById("dev-wifi-found-heading");
+            if (headingEl) {
+              headingEl.textContent = `Discovered Printers (${discoveredPrinters.length})`;
+            }
+            const listEl = document.getElementById("dev-wifi-devices-list");
+            if (listEl) {
+              listEl.innerHTML = renderWifiDevicesListHtml();
+              bindWifiDeviceCardButtons();
+            }
+          },
+        },
+      );
+      if (wifiScanController !== ac) return;
+      mergeDiscoveredPrinters(results);
+      isScanningLan = false;
+      wifiScanController = null;
+      wifiProgress = {
+        scanned: wifiProgress?.total ?? 254,
+        total: wifiProgress?.total ?? 254,
+        pct: 100,
+        subnet: chosenSubnet || wifiProgress?.subnet || "auto",
+        phase: `Scan complete — ${discoveredPrinters.length} printer(s) found`,
+      };
+      updateWifiModalView();
+      renderInspector();
+      callbacks.onToast(`Wi-Fi scan complete: ${discoveredPrinters.length} printer(s)`);
+    } catch (err) {
+      if (ac.signal.aborted) {
+        isScanningLan = false;
+        wifiScanController = null;
+        return;
+      }
+      isScanningLan = false;
+      wifiScanController = null;
+      wifiScanError = err instanceof Error ? err.message : String(err);
+      updateWifiModalView();
+      renderInspector();
+    }
+  }
+
+  async function runQuickProbe() {
+    const target = quickProbeInput.trim();
+    if (!target) {
+      callbacks.onToast("Enter a printer IP, hostname, or URL to probe", true);
+      return;
+    }
+    quickProbeBusy = true;
+    wifiScanError = null;
+    updateWifiModalView();
+    try {
+      const found = bridgeHealth
+        ? await probeSingleLanHost(bridgeConfig, target)
+        : await probeBrowserLocalPrinters([target]);
+      mergeDiscoveredPrinters(found);
+      if (found.length > 0) {
+        callbacks.onToast(`Found ${found.length} printer service(s) at ${target}`);
+      } else {
+        wifiScanError = bridgeHealth
+          ? `No Klipper/Moonraker or Stock Creality port responded on ${target}.`
+          : `No direct Moonraker response at ${target} (browsers on HTTPS often require running the local Bridge for LAN HTTP printers).`;
+      }
+    } catch (err) {
+      wifiScanError = err instanceof Error ? err.message : String(err);
+    } finally {
+      quickProbeBusy = false;
+      updateWifiModalView();
+      renderInspector();
+    }
+  }
+
+  async function checkAndLoadWifiBridge(forceRender = false): Promise<boolean> {
+    const wasOnline = Boolean(bridgeHealth);
+    try {
+      const h = await checkBridgeHealth(bridgeConfig);
+      bridgeHealth = h;
+      bridgeError = null;
+      try {
+        bridgeNetworks = await listBridgeNetworks(bridgeConfig);
+        if (!selectedSubnet) {
+          const rec = bridgeNetworks.find((n) => n.recommended) || bridgeNetworks.find((n) => n.kind === "wifi");
+          if (rec) selectedSubnet = rec.subnet;
+        }
+      } catch {
+        // Older bridge version fallback
+      }
+      if (wifiPollTimer) {
+        clearInterval(wifiPollTimer);
+        wifiPollTimer = null;
+      }
+      renderInspector();
+      updateWifiModalView();
+      return true;
+    } catch {
+      bridgeHealth = null;
+      if (wasOnline || forceRender) {
+        updateWifiModalView();
+      }
+      return false;
+    }
+  }
+
+  function closeWifiModal() {
+    if (wifiScanController) {
+      wifiScanController.abort();
+      wifiScanController = null;
+    }
+    if (wifiPollTimer) {
+      clearInterval(wifiPollTimer);
+      wifiPollTimer = null;
+    }
+    isScanningLan = false;
+    wifiModalOpen = false;
+    document.getElementById("device-wifi-scan-modal")?.remove();
+    if (isActive) renderInspector();
+  }
+
+  function openWifiModal() {
+    wifiModalOpen = true;
+    wifiScanError = null;
+    updateWifiModalView();
+    void checkAndLoadWifiBridge().then((ok) => {
+      if (!wifiModalOpen) return;
+      if (ok) {
+        if (!isScanningLan) void startWifiScan();
+      } else if (!wifiPollTimer) {
+        wifiPollTimer = setInterval(() => {
+          if (!wifiModalOpen) {
+            if (wifiPollTimer) {
+              clearInterval(wifiPollTimer);
+              wifiPollTimer = null;
+            }
+            return;
+          }
+          void checkAndLoadWifiBridge().then((cameOnline) => {
+            if (cameOnline && wifiModalOpen && !isScanningLan) {
+              void startWifiScan();
+            }
+          });
+        }, 2500);
+      }
+    });
   }
 
   function renderConsoleFeed() {
@@ -960,7 +1495,7 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
           </div>
           <div class="grid-2" style="margin-bottom: 8px">
             <button id="dev-btn-ping-bridge" type="button" class="btn-secondary btn-mini">Check Bridge</button>
-            <button id="dev-btn-scan-lan" type="button" class="btn-accent-outline btn-mini" ${isScanningLan ? "disabled" : ""}>${isScanningLan ? "Scanning..." : "Scan LAN Printers"}</button>
+            <button id="dev-btn-scan-lan" type="button" class="btn-wifi-scan btn-mini" ${isScanningLan ? "disabled" : ""}>${wifiIconSvg()}<span>${isScanningLan ? "Scanning..." : "Scan Wi-Fi Printers"}</span></button>
           </div>
           ${
             discoveredPrinters.length > 0
@@ -1036,6 +1571,7 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
             )
             .join("")}
         </select>
+        <button id="dev-btn-open-wifi-scan" type="button" class="btn-wifi-scan btn-mini" data-open-wifi-scan title="Scan Wi-Fi &amp; LAN Printers">${wifiIconSvg()}<span>Scan Wi-Fi</span></button>
         <button id="dev-btn-reconnect-top" type="button" class="btn-mini">${isConnected ? "Disconnect" : "Connect"}</button>
       </div>
       ${
@@ -1419,6 +1955,7 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
           <span>Nozzle ${telemetry.extruder.actual.toFixed(0)}°/${telemetry.extruder.target.toFixed(0)}°</span>
           <span>Bed ${telemetry.bed.actual.toFixed(0)}°/${telemetry.bed.target.toFixed(0)}°</span>
           <span>Speed ${Math.round(telemetry.gcode_move.speed_factor * 100)}%</span>
+          <button type="button" class="btn-wifi-scan btn-mini" data-open-wifi-scan title="Scan Wi-Fi &amp; LAN Printers">${wifiIconSvg()}<span>Scan Wi-Fi</span></button>
         </div>
       </div>
       <div class="device-stage-body">${contentHtml}</div>
@@ -1781,38 +2318,18 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
     document.getElementById("dev-btn-ping-bridge")?.addEventListener("click", () => {
       void refreshBridgeHealth();
     });
+    inspectorEl!.querySelectorAll<HTMLButtonElement>("[data-open-wifi-scan]").forEach((btn) => {
+      btn.addEventListener("click", () => openWifiModal());
+    });
     document.getElementById("dev-btn-scan-lan")?.addEventListener("click", () => {
-      void runAction("LAN Scan", async () => {
-        isScanningLan = true;
-        renderInspector();
-        try {
-          discoveredPrinters = await discoverLanPrinters(bridgeConfig);
-          callbacks.onToast(`Found ${discoveredPrinters.length} printer(s) on LAN`);
-        } finally {
-          isScanningLan = false;
-          renderInspector();
-        }
-      });
+      openWifiModal();
     });
     inspectorEl!.querySelectorAll<HTMLButtonElement>("[data-add-discovered]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = Number.parseInt(btn.dataset.addDiscovered || "0", 10);
         const dp = discoveredPrinters[idx];
         if (!dp) return;
-        const created = createBlankPrinterProfile(dp.protocol, {
-          name: dp.label,
-          host: dp.host,
-          port: dp.port,
-          connection_mode: "bridge",
-          camera_url: dp.camera_url,
-          web_ui_url: dp.web_ui_url,
-          is_creality_rooted: dp.is_creality_rooted,
-        });
-        profiles.push(created);
-        activeProfileId = created.id;
-        editingProfileId = created.id;
-        savePrinterProfilesToStorage(profiles);
-        void connectActiveProfile();
+        connectDiscoveredPrinter(dp);
       });
     });
 
@@ -1842,6 +2359,9 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
   }
 
   function bindStageEvents() {
+    stageEl!.querySelectorAll<HTMLButtonElement>("[data-open-wifi-scan]").forEach((btn) => {
+      btn.addEventListener("click", () => openWifiModal());
+    });
     stageEl!.querySelectorAll<HTMLButtonElement>("[data-dev-stage-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         stageTab = btn.dataset.devStageTab as StageTab;
@@ -2114,6 +2634,12 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
   // Initial lightweight rail dot render
   updateRailDot();
 
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && wifiModalOpen) {
+      closeWifiModal();
+    }
+  });
+
   return {
     setActive(active: boolean) {
       isActive = active;
@@ -2125,6 +2651,7 @@ export function initDeviceStudio(callbacks: DeviceStudioCallbacks): DeviceStudio
           void connectActiveProfile();
         }
       } else {
+        closeWifiModal();
         stopSnapshotLoop();
         disposeBedMesh3D();
       }

@@ -110,6 +110,11 @@ import {
   CrealityStockAdapter,
   DemoPrinterAdapter,
   MoonrakerAdapter,
+  listBridgeNetworks,
+  parseSseEventBlock,
+  probeBrowserLocalPrinters,
+  probeSingleLanHost,
+  streamLanDiscovery,
 } from "../src/printer-client.ts";
 import {
   buildBedMeshThreeGeometry,
@@ -3827,4 +3832,91 @@ test("Klipper & Creality Device Studio: presets, safety diagnosis, URL builders,
     if (!htmlIds.has(m[1])) missingIds.push(m[1]);
   }
   assert.deepEqual(missingIds, [], `missing DOM IDs in index.html: ${missingIds.join(", ")}`);
+
+  // 7. Wi-Fi Device Scanner SSE parser, streaming discovery, host probe & modal DOM/CSS checks
+  const parsedSse = parseSseEventBlock('event: device\ndata: {"host":"192.168.1.42","port":7125}');
+  assert.equal(parsedSse?.event, "device");
+  assert.equal(parsedSse?.data?.host, "192.168.1.42");
+  assert.equal(parseSseEventBlock(": heartbeat\n\n"), null);
+
+  const enc = new TextEncoder();
+  const sseChunks = [
+    'event: start\ndata: {"subnets":["192.168.1"],"total":254,"networks":[{"name":"Wi-Fi","ip":"192.168.1.10","subnet":"192.168.1","kind":"wifi","recommended":true}]}\n\n',
+    'event: progress\ndata: {"scanned":127,"total":254,"pct":50,"subnet":"192.168.1","phase":"Scanning 192.168.1.0/24"}\n\n',
+    'event: device\ndata: {"host":"192.168.1.88","port":7125,"protocol":"moonraker","label":"Creality K1 Max","model":"Creality K1 Max","firmware":"Klipper v0.12","camera_url":"http://192.168.1.88:8080/?action=stream","web_ui_url":"http://192.168.1.88/","is_creality_rooted":true,"discovery_source":"mdns"}\n\n',
+    'event: done\ndata: {"printers":[{"host":"192.168.1.88","port":7125,"protocol":"moonraker","label":"Creality K1 Max","model":"Creality K1 Max","firmware":"Klipper v0.12","camera_url":"http://192.168.1.88:8080/?action=stream","web_ui_url":"http://192.168.1.88/","is_creality_rooted":true,"discovery_source":"mdns"}]}\n\n',
+  ];
+  const mockSseStream = new ReadableStream({
+    start(controller) {
+      for (const chunk of sseChunks) controller.enqueue(enc.encode(chunk));
+      controller.close();
+    },
+  });
+  let sawStart = false;
+  let sawProgress = 0;
+  const streamedDevices = [];
+  const bridgeCfg = { url: "http://127.0.0.1:7135", token: "tok" };
+  const finalScanned = await streamLanDiscovery(
+    bridgeCfg,
+    { subnet: "192.168.1" },
+    {
+      onStart: (info) => {
+        sawStart = info.total === 254 && info.networks?.length === 1;
+      },
+      onProgress: (p) => {
+        sawProgress = p.pct;
+      },
+      onDevice: (d) => {
+        streamedDevices.push(d);
+      },
+    },
+    async () => new Response(mockSseStream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+  );
+  assert.equal(sawStart, true);
+  assert.equal(sawProgress, 50);
+  assert.equal(streamedDevices.length, 1);
+  assert.equal(finalScanned.length, 1);
+  assert.equal(finalScanned[0]?.model, "Creality K1 Max");
+
+  const netList = await listBridgeNetworks(bridgeCfg, async () =>
+    new Response(
+      JSON.stringify({
+        networks: [{ name: "Wi-Fi", ip: "192.168.1.10", subnet: "192.168.1", kind: "wifi", recommended: true }],
+      }),
+      { status: 200 },
+    ),
+  );
+  assert.equal(netList[0]?.kind, "wifi");
+
+  const probed = await probeSingleLanHost(bridgeCfg, "192.168.1.88", async () =>
+    new Response(
+      JSON.stringify({
+        printers: [
+          {
+            host: "192.168.1.88",
+            port: 9999,
+            protocol: "creality_stock",
+            label: "Creality K1C",
+            camera_url: "http://192.168.1.88:8080/?action=stream",
+            web_ui_url: "http://192.168.1.88/",
+            is_creality_rooted: false,
+          },
+        ],
+      }),
+      { status: 200 },
+    ),
+  );
+  assert.equal(probed[0]?.protocol, "creality_stock");
+
+  const directFound = await probeBrowserLocalPrinters(["k1max.local"], async (url) => {
+    assert.ok(String(url).includes("k1max.local:7125/server/info"));
+    return new Response(JSON.stringify({ result: { klippy_state: "ready" } }), { status: 200 });
+  });
+  assert.equal(directFound.length, 1);
+  assert.equal(directFound[0]?.discovery_source, "browser");
+
+  const deviceUiTs = fs.readFileSync(path.resolve(__dirname, "../src/device-ui.ts"), "utf8");
+  assert.ok(deviceUiTs.includes("dev-btn-open-wifi-scan"));
+  assert.ok(deviceUiTs.includes("device-wifi-scan-modal"));
+  assert.ok(html.includes(".wifi-modal-backdrop") && html.includes(".wifi-device-card"));
 });

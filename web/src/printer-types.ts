@@ -213,6 +213,22 @@ export interface ConsoleLine {
   message: string;
 }
 
+export interface BridgeNetworkInfo {
+  name: string;
+  ip: string;
+  subnet: string;
+  kind: "wifi" | "ethernet" | "virtual" | "other";
+  recommended: boolean;
+}
+
+export interface WifiScanProgress {
+  scanned: number;
+  total: number;
+  pct: number;
+  subnet: string;
+  phase: string;
+}
+
 export interface DiscoveredPrinter {
   host: string;
   port: number;
@@ -221,6 +237,15 @@ export interface DiscoveredPrinter {
   camera_url: string;
   web_ui_url: string;
   is_creality_rooted: boolean;
+  model?: string;
+  hostname?: string;
+  firmware?: string;
+  status_text?: string;
+  nozzle_temp?: number | null;
+  bed_temp?: number | null;
+  has_camera?: boolean;
+  latency_ms?: number;
+  discovery_source?: "mdns" | "udp" | "subnet" | "probe" | "browser";
 }
 
 export interface BridgeSlicerInfo {

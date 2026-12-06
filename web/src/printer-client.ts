@@ -13,6 +13,7 @@ import {
   type BedMeshData,
   type BridgeConfig,
   type BridgeHealthStatus,
+  type BridgeNetworkInfo,
   type ConfigFileEntry,
   type ConsoleLine,
   type DiscoveredPrinter,
@@ -23,6 +24,7 @@ import {
   type PrintHistoryTotals,
   type PrinterProfile,
   type PrinterTelemetry,
+  type WifiScanProgress,
 } from "./printer-types.ts";
 
 export interface WsLike {
@@ -2196,6 +2198,177 @@ export async function discoverLanPrinters(
   }
   const data = (await resp.json()) as { printers?: DiscoveredPrinter[] };
   return Array.isArray(data.printers) ? data.printers : [];
+}
+
+export async function listBridgeNetworks(
+  bridge: BridgeConfig,
+  fetchFn?: FetchLike,
+): Promise<BridgeNetworkInfo[]> {
+  const fn = fetchFn ?? resolveFetch();
+  const base = (bridge.url || DEFAULT_BRIDGE_URL).replace(/\/+$/, "");
+  const headers: Record<string, string> = {};
+  if (bridge.token) headers["X-BladeLab-Bridge-Token"] = bridge.token;
+  const resp = await fn(`${base}/bridge/networks`, { headers });
+  if (!resp.ok) {
+    throw new Error(`Network enumeration failed (HTTP ${resp.status})`);
+  }
+  const data = (await resp.json()) as { networks?: BridgeNetworkInfo[] };
+  return Array.isArray(data.networks) ? data.networks : [];
+}
+
+export async function probeSingleLanHost(
+  bridge: BridgeConfig,
+  host: string,
+  fetchFn?: FetchLike,
+): Promise<DiscoveredPrinter[]> {
+  const fn = fetchFn ?? resolveFetch();
+  const base = (bridge.url || DEFAULT_BRIDGE_URL).replace(/\/+$/, "");
+  const headers: Record<string, string> = {};
+  if (bridge.token) headers["X-BladeLab-Bridge-Token"] = bridge.token;
+  const resp = await fn(`${base}/bridge/probe?host=${encodeURIComponent(host.trim())}`, { headers });
+  if (!resp.ok) {
+    let msg = `Host probe failed (HTTP ${resp.status})`;
+    try {
+      const err = (await resp.json()) as { error?: string };
+      if (err.error) msg = err.error;
+    } catch {
+      // Ignore
+    }
+    throw new Error(msg);
+  }
+  const data = (await resp.json()) as { printers?: DiscoveredPrinter[] };
+  return Array.isArray(data.printers) ? data.printers : [];
+}
+
+export function parseSseEventBlock(block: string): { event: string; data: unknown } | null {
+  const lines = block.split(/\r?\n/);
+  let eventName = "message";
+  const dataLines: string[] = [];
+  for (const line of lines) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("event:")) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+  if (dataLines.length === 0) return null;
+  const raw = dataLines.join("\n");
+  try {
+    return { event: eventName, data: JSON.parse(raw) };
+  } catch {
+    return { event: eventName, data: raw };
+  }
+}
+
+export async function streamLanDiscovery(
+  bridge: BridgeConfig,
+  opts: { subnet?: string; signal?: AbortSignal; maxHost?: number } = {},
+  callbacks: {
+    onStart?: (info: { subnets?: string[]; total?: number; networks?: BridgeNetworkInfo[] }) => void;
+    onProgress?: (progress: WifiScanProgress) => void;
+    onDevice?: (device: DiscoveredPrinter) => void;
+  } = {},
+  fetchFn?: FetchLike,
+): Promise<DiscoveredPrinter[]> {
+  const fn = fetchFn ?? resolveFetch();
+  const base = (bridge.url || DEFAULT_BRIDGE_URL).replace(/\/+$/, "");
+  const params = new URLSearchParams();
+  if (opts.subnet) params.set("subnet", opts.subnet.trim());
+  if (opts.maxHost) params.set("max_host", String(opts.maxHost));
+  const qs = params.toString();
+  const url = `${base}/bridge/discover/stream${qs ? `?${qs}` : ""}`;
+  const headers: Record<string, string> = {};
+  if (bridge.token) headers["X-BladeLab-Bridge-Token"] = bridge.token;
+
+  const resp = await fn(url, { headers, signal: opts.signal });
+  if (!resp.ok || !resp.body) {
+    throw new Error(`Wi-Fi scan stream failed (HTTP ${resp.status})`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const collected: DiscoveredPrinter[] = [];
+  let donePrinters: DiscoveredPrinter[] | null = null;
+
+  const handleBlock = (block: string) => {
+    const parsed = parseSseEventBlock(block);
+    if (!parsed) return;
+    if (parsed.event === "start") {
+      callbacks.onStart?.(parsed.data as { subnets?: string[]; total?: number; networks?: BridgeNetworkInfo[] });
+    } else if (parsed.event === "progress") {
+      callbacks.onProgress?.(parsed.data as WifiScanProgress);
+    } else if (parsed.event === "device") {
+      const dev = parsed.data as DiscoveredPrinter;
+      collected.push(dev);
+      callbacks.onDevice?.(dev);
+    } else if (parsed.event === "done") {
+      const d = parsed.data as { printers?: DiscoveredPrinter[] };
+      if (Array.isArray(d?.printers)) donePrinters = d.printers;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIdx = buffer.search(/\r?\n\r?\n/);
+    while (sepIdx !== -1) {
+      const block = buffer.slice(0, sepIdx);
+      const match = /\r?\n\r?\n/.exec(buffer.slice(sepIdx));
+      buffer = buffer.slice(sepIdx + (match?.[0].length ?? 2));
+      handleBlock(block);
+      sepIdx = buffer.search(/\r?\n\r?\n/);
+    }
+  }
+  if (buffer.trim()) handleBlock(buffer);
+  return donePrinters ?? collected;
+}
+
+/**
+ * Best-effort direct browser probe for local http:// or https:// Moonraker URLs when no bridge is active.
+ */
+export async function probeBrowserLocalPrinters(
+  targets: string[],
+  fetchFn?: FetchLike,
+): Promise<DiscoveredPrinter[]> {
+  const fn = fetchFn ?? resolveFetch();
+  const found: DiscoveredPrinter[] = [];
+  await Promise.all(
+    targets.map(async (raw) => {
+      const trimmed = raw.trim().replace(/\/+$/, "");
+      if (!trimmed) return;
+      const isHttps = trimmed.startsWith("https://");
+      const base = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}:7125`;
+      try {
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), 900);
+        const resp = await fn(`${base}/server/info`, { signal: ac.signal });
+        clearTimeout(t);
+        if (!resp.ok) return;
+        const json = (await resp.json()) as { result?: { klippy_state?: string } };
+        if (!json?.result) return;
+        const u = new URL(base);
+        const port = u.port ? Number.parseInt(u.port, 10) : isHttps ? 443 : 7125;
+        found.push({
+          host: u.hostname,
+          port,
+          protocol: "moonraker",
+          label: `Moonraker (${u.hostname}:${port})`,
+          model: u.hostname,
+          status_text: String(json.result.klippy_state || "ready"),
+          camera_url: `${u.protocol}//${u.hostname}:8080/?action=stream`,
+          web_ui_url: `${u.protocol}//${u.hostname}/`,
+          is_creality_rooted: false,
+          discovery_source: "browser",
+        });
+      } catch {
+        // Unreachable or blocked by CORS/Mixed-Content
+      }
+    }),
+  );
+  return found;
 }
 
 export async function sliceViaBridge(

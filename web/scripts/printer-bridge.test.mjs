@@ -5,6 +5,7 @@ import net from "node:net";
 import crypto from "node:crypto";
 
 import {
+  classifyNetworkInterface,
   createBridgeServer,
   isAllowedLanHost,
 } from "../public/bladelab-bridge.mjs";
@@ -395,6 +396,41 @@ test("Local LAN Bridge relays Moonraker HTTP/WS, Stock Creality WS/Upload, Camer
     assert.equal(uiRes.headers.get("x-frame-options"), null);
     const csp = uiRes.headers.get("content-security-policy") || "";
     assert.ok(!csp.toLowerCase().includes("frame-ancestors"));
+
+    // I. Wi-Fi & LAN discovery upgrades: NIC classifier, /bridge/networks, /bridge/probe, /bridge/discover/stream
+    assert.equal(classifyNetworkInterface("Wi-Fi"), "wifi");
+    assert.equal(classifyNetworkInterface("vEthernet (WSL)"), "virtual");
+    assert.equal(classifyNetworkInterface("Ethernet"), "ethernet");
+
+    const netRes = await fetch(`${baseUrl}/bridge/networks`, {
+      headers: { "X-BladeLab-Bridge-Token": token },
+    });
+    assert.equal(netRes.status, 200);
+    const netJson = await netRes.json();
+    assert.ok(Array.isArray(netJson.networks));
+
+    const blockedProbeRes = await fetch(`${baseUrl}/bridge/probe?host=8.8.8.8`, {
+      headers: { "X-BladeLab-Bridge-Token": token },
+    });
+    assert.equal(blockedProbeRes.status, 403);
+
+    const localProbeRes = await fetch(`${baseUrl}/bridge/probe?host=127.0.0.1`, {
+      headers: { "X-BladeLab-Bridge-Token": token },
+    });
+    assert.equal(localProbeRes.status, 200);
+    const localProbeJson = await localProbeRes.json();
+    assert.ok(Array.isArray(localProbeJson.printers));
+
+    const streamRes = await fetch(`${baseUrl}/bridge/discover/stream?subnet=127.0.0&max_host=2`, {
+      headers: { "X-BladeLab-Bridge-Token": token },
+    });
+    assert.equal(streamRes.status, 200);
+    assert.ok((streamRes.headers.get("content-type") || "").includes("text/event-stream"));
+    assert.equal(streamRes.headers.get("access-control-allow-private-network"), "true");
+    const streamBody = await streamRes.text();
+    assert.ok(streamBody.includes("event: start"));
+    assert.ok(streamBody.includes("event: progress"));
+    assert.ok(streamBody.includes("event: done"));
   } finally {
     for (const sock of openSockets) {
       try {
